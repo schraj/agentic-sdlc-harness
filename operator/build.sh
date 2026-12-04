@@ -1,0 +1,701 @@
+#!/bin/bash
+# Published as a reference from a working setup. It has NOT been run from this repository as-is:
+# machine- and target-specific values were moved into config.env (see config.env.example) for
+# publication, and some helper files it calls are not included (see README.md in this folder).
+#
+# Operator side. One driver for a measured build run.
+#
+#   ./build.sh setup  RUN          repos, App installation, variables, VM start + reset, brief, arm user, verify
+#   ./build.sh launch RUN          start the first session, then follow the run
+#   ./build.sh resume RUN KIND [MINUTES] [ARGS]
+#                                KIND: continue | questions | answers | design | briefing | closing | architecture | env COMPONENT T1 T2
+#                                (architecture: v1 briefs only)
+#                                (briefing: after you review the domain briefing pull request; logged as review-briefing)
+#                                (closing: after closing-review.sh has filed the reviewers' findings)
+#                                (answers: after the answers round at the end of the build; logged as answers-round)
+#                                (design: after you review the system design pull request; its minutes are
+#                                 logged as review-design, apart from come-backs)
+#   ./build.sh ask    RUN "QUESTION"   ask the building agent one question; it is told to change nothing
+#   ./build.sh status RUN          sessions, how the last one ended, open questions, interventions
+#   ./build.sh close  RUN          exports, archive, clear the arm user, legacy check, stop the VM
+#   ./build.sh auth   -            store a Claude subscription token for the arm user (from `claude setup-token`)
+#
+# DRY=1 ./build.sh setup RUN       print what setup/close would change, change nothing
+#
+# What it does by itself while a run is going: resumes once after an unexplained stop.
+# What it hands to you (a notification, then it exits): a gate reached, a blocking question,
+# an operator request, a stall, the end of the run. Each of those is one come-back in the log.
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=/dev/null
+source "$HERE/config.env"
+DRY="${DRY:-}"
+
+die()    { echo "build: $*" >&2; exit 1; }
+# This script moves, archives and deletes under ARM_HOME and the workspace root with sudo, and runs
+# sessions with permissions bypassed as ARM_USER: refuse to go on with any of them unset or wrong.
+[ -n "${ARM_HOME:-}" ] && [ -n "${AW:-}" ] || die "config.env: ARM_HOME and AW (the workspace root) must be set"
+[ -n "${ARM_USER:-}" ] && [ "$ARM_USER" != "$(id -un)" ] || die "config.env: ARM_USER must be set and must not be the user running this script"
+say()    { printf '\n== %s\n' "$*"; }
+now()    { date -u +%FT%TZ; }
+notify() { osascript -e "display notification \"$1\" with title \"Build ${RUN:-}\" sound name \"Glass\"" 2>/dev/null || true; echo ">>> $1"; }
+# x: a command that changes something. Printed, not run, under DRY=1.
+x()      { if [ -n "$DRY" ]; then printf '   would run:'; printf ' %q' "$@"; echo; else "$@"; fi; }
+ghu()    { env -u GH_TOKEN gh "$@"; }   # always the operator's own login, never the App
+
+cmd="${1:-}"; RUN="${2:-}"
+[ "$cmd" = auth ] && RUN="${RUN:-auth}"
+[ "$RUN" = "-" ] && RUN=auth
+[ -n "$cmd" ] && [ -n "$RUN" ] || { sed -n '6,23p' "$0"; exit 2; }
+case "$RUN" in -*|*/*|.*|*[!a-z0-9-]*) die "bad run name: $RUN (lowercase letters, digits, hyphens)";; esac
+shift 2
+OPS="$HERE/$RUN"; LOGS="$OPS/logs"; IV="$OPS/interventions.tsv"
+# A run normally gets its own two repositories and brief.md. A continuation run builds onto an
+# earlier run's repositories with another brief:  BASE=run-2 BRIEF=brief-v3.md ./build.sh setup run-3
+# Setup writes the choice to $OPS/run.env, which every later command reads.
+if [ "$cmd" = setup ] && [ ! -f "$OPS/run.env" ] && { [ -n "${BASE:-}" ] || [ -n "${BRIEF:-}" ]; }; then
+  case "${BASE:-}" in ''|*[!a-z0-9-]*) [ -z "${BASE:-}" ] || die "bad BASE run name";; esac
+  mkdir -p "$OPS"
+  { [ -n "${BASE:-}" ] && printf 'BASE_RUN=%s\nAPP_NAME=%s-app\nNOTES_NAME=%s-notes\n' "$BASE" "$BASE" "$BASE"
+    [ -n "${BRIEF:-}" ] && printf 'BRIEF_FILE=%s\n' "$BRIEF"; true; } > "$OPS/run.env"
+fi
+BASE_RUN=""; APP_NAME="$RUN-app"; NOTES_NAME="$RUN-notes"; BRIEF_FILE="brief.md"
+AUTO_RESUME=""
+[ -f "$OPS/run.env" ] && . "$OPS/run.env"
+# AUTO=1 ./build.sh launch RUN : the operator is away from this computer. The script then watches
+# GitHub and resumes by itself when he has reviewed the design or answered the listed items, and
+# stops the VM when the run is complete. His minutes for those come-backs are not known to the
+# script: they are logged as 0 with "auto" and must be corrected by hand afterwards.
+if [ -n "${AUTO:-}" ] && [ -z "$AUTO_RESUME" ] && { [ "$cmd" = launch ] || [ "$cmd" = resume ]; }; then
+  AUTO_RESUME=1; echo 'AUTO_RESUME=1' >> "$OPS/run.env"
+fi
+APP="$OWNER/$APP_NAME"; NOTES="$OWNER/$NOTES_NAME"
+LAUNCH="$ARM_HOME/launch-build.sh"
+
+M_CONTINUE='Continue the run.'
+M_QUESTIONS='Question items: the operator has answered the open items labelled question in the app repository. Read the answers and continue the run.'
+M_BRIEFING='Briefing review: the operator has reviewed the domain briefing pull request you listed. Read the review and every comment thread, and continue as CLAUDE.md says for the briefing gate.'
+M_DESIGN='Design review: the operator has reviewed the system design pull request you listed. Read the review and every comment thread, and continue as CLAUDE.md says for the design gate.'
+M_CLOSING='Closing review: the reviewers have finished. Their findings are the open issues labelled review-finding in the app repository. Continue as CLAUDE.md says for the fix round.'
+M_ANSWERS='Answers round: the operator has answered the open question items and operator requests in the app repository. Read every answer and continue as CLAUDE.md says for the answers round.'
+M_ARCHITECTURE='Architecture review: the operator has acted on the pull request you listed. Check its labels and comments and continue the run.'   # v1 briefs only
+FEEDBACK_Q='Thanks for the work. Before the run is closed: give me your feedback on it. What went well; what got in your way; what in the brief, the skills, the tools or the environment you would change, and how; anything you were unsure of and how you resolved it; anything you did that you would do differently. Say also what you would want to be told at the start next time. Be specific and name files and items.'
+
+login_ok() { # a throwaway session as the arm user; fails if it is not logged in to Claude
+  local out; out=$(mktemp)
+  echo "Reply with OK." | sudo -iu "$ARM_USER" "$LAUNCH" probe probe > "$out" 2>/dev/null || true
+  python3 -I - "$out" <<'PY'
+import json, sys
+res = None
+for line in open(sys.argv[1], errors="replace"):
+    try: e = json.loads(line)
+    except ValueError: continue
+    if isinstance(e, dict) and e.get("type") == "result": res = e
+if res is None: print("   no result from the probe session"); sys.exit(1)
+text = str(res.get("result") or "")
+if "Not logged in" in text or "/login" in text or res.get("is_error"):
+    print("   probe session said:", text[:120]); sys.exit(1)
+print("   arm user's Claude login works")
+PY
+}
+
+install_launcher() { # the launcher with its settings filled in from config.env, root-owned in the arm user's home
+  local tmp; tmp=$(mktemp)
+  sed -e "s|@BUILD_MODEL@|$BUILD_MODEL|" -e "s|@AGENTIC_WORKSPACES@|$AW|" -e "s|@ARM_TOKEN_FILE@|$ARM_TOKEN_FILE|" \
+    "$HERE/launch-build.sh" > "$tmp"
+  sudo install -o root -g wheel -m 755 "$tmp" "$LAUNCH"; rm -f "$tmp"
+}
+
+do_auth() {
+  echo "In another terminal, as yourself, run:   claude setup-token"
+  echo "It opens the browser, then prints a long-lived token for your subscription."
+  printf 'Paste the token here (not shown), then Enter: '
+  local tok; read -rs tok; echo
+  [ -n "$tok" ] || die "no token given"
+  sudo -v
+  printf '%s\n' "$tok" | sudo -u "$ARM_USER" -H /usr/bin/tee "$ARM_TOKEN_FILE" >/dev/null
+  sudo chown "$ARM_USER" "$ARM_TOKEN_FILE"; sudo chmod 600 "$ARM_TOKEN_FILE"
+  tok=""
+  install_launcher
+  login_ok || die "the token was stored but the probe session is still not logged in"
+  echo "Done. The token is in $ARM_TOKEN_FILE (readable by the arm user only)."
+}
+
+log_row() { # type trigger action template minutes ref
+  [ -f "$IV" ] || printf 'ts_utc\trun\tsession\ttype\ttrigger\taction\tmessage_template\thuman_minutes\tref\n' > "$IV"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$(now)" "$RUN" "${SESSION:-}" "$1" "$2" "$3" "$4" "$5" "${6:-}" >> "$IV"
+}
+
+next_session() { # prints the next two-digit session number
+  local n; n=$(find "$LOGS" -name 'session-*.jsonl' 2>/dev/null | wc -l | tr -d ' ')
+  printf '%02d' $((n + 1))
+}
+
+# usage measurement and cap handling withheld
+
+classify() { # FILE.jsonl FILE.stderr -> "kind<TAB>detail"
+  python3 -I - "$1" "$2" <<'PY'
+import json, sys
+res, subtype = "", ""
+try:
+    for line in open(sys.argv[1], errors="replace"):
+        try: e = json.loads(line)
+        except ValueError: continue
+        if isinstance(e, dict) and e.get("type") == "result":
+            res = e.get("result") or ""; subtype = e.get("subtype") or ""
+except OSError:
+    pass
+try: err = open(sys.argv[2], errors="replace").read()[-4000:]
+except OSError: err = ""
+lines = [l.strip() for l in res.strip().splitlines() if l.strip()]
+last = lines[-1] if lines else ""
+if last == "RUN COMPLETE": kind = "complete"
+elif last.startswith("WAITING-FOR-ARCHITECTURE:"): kind = "architecture"   # v1 briefs only
+elif last.startswith("WAITING-FOR-DESIGN-REVIEW:"): kind = "design"
+elif last.startswith("WAITING-FOR-BRIEFING-REVIEW:"): kind = "briefing"
+elif last.startswith("WAITING-FOR-CLOSING-REVIEW:"): kind = "closing"
+elif last.startswith("BLOCKED-ON-QUESTION:"): kind = "question"
+elif last.startswith("WAITING-FOR-ANSWERS:"): kind = "answers"
+elif "Background tasks still running" in err: kind = "bgstop"
+else: kind = "unknown"
+print(kind + "\t" + last[:300].replace("\t", " "))
+PY
+}
+
+# Wait until the operator has acted on GitHub since SINCE (UTC, ISO). Polls every 2 minutes; a
+# failed poll counts as "not yet". Never returns otherwise: Ctrl-C leaves the run resumable by hand.
+wait_design() { # PR_URL SINCE
+  local n
+  echo "$(now)  waiting for a review by $OWNER on $1 (Approve or Request changes)"
+  while :; do
+    n=$(ghu pr view "$1" --json reviews --jq "[.reviews[] | select(.author.login==\"$OWNER\" and (.state==\"APPROVED\" or .state==\"CHANGES_REQUESTED\") and .submittedAt > \"$2\")] | length" 2>/dev/null || echo 0)
+    [ "${n:-0}" -gt 0 ] && return 0
+    sleep 120
+  done
+}
+wait_answers() { # SINCE [ISSUE_URL...] : the given items, or every open item labelled question
+  local since="$1" open left; shift
+  echo "$(now)  waiting for $OWNER to comment on ${*:-every open question item in $APP}"
+  while :; do
+    if [ $# -gt 0 ]; then
+      left=0
+      for u in "$@"; do
+        n=$(ghu issue view "$u" --json comments --jq "[.comments[] | select(.author.login==\"$OWNER\" and .createdAt > \"$since\")] | length" 2>/dev/null || echo 0)
+        [ "${n:-0}" -gt 0 ] || left=$((left + 1))
+      done
+    else
+      left=$(ghu issue list -R "$APP" --label question --state open -L 500 --json comments \
+               --jq "[.[] | select(([.comments[] | select(.author.login==\"$OWNER\" and .createdAt > \"$since\")] | length) == 0)] | length" 2>/dev/null || echo 1)
+    fi
+    [ "${left:-1}" -eq 0 ] && return 0
+    sleep 120
+  done
+}
+
+run_session() { # MODE(first|resume) MESSAGE ; sets SESSION, KIND, DETAIL
+  local mode="$1" msg="$2"
+  SESSION="$(next_session)"; mkdir -p "$LOGS"
+  echo "$(now)  session $SESSION ($mode) started; stream in $LOGS/session-$SESSION.jsonl"
+  # Passwordless if the sudoers rule from setup is in place; otherwise sudo asks.
+  printf '%s' "$msg" | { sudo -n -iu "$ARM_USER" "$LAUNCH" "$RUN" "$mode" 2>"$LOGS/session-$SESSION.stderr" \
+      || { grep -q 'password is required' "$LOGS/session-$SESSION.stderr" 2>/dev/null && printf '%s' "$msg" | sudo -iu "$ARM_USER" "$LAUNCH" "$RUN" "$mode" 2>"$LOGS/session-$SESSION.stderr"; } \
+      || true; } > "$LOGS/session-$SESSION.jsonl"
+  IFS=$'\t' read -r KIND DETAIL < <(classify "$LOGS/session-$SESSION.jsonl" "$LOGS/session-$SESSION.stderr") || true
+  echo "$(now)  session $SESSION ended: ${KIND:-unknown}  ${DETAIL:-}"
+  printf '%s\t%s\t%s\t%s\n' "$(now)" "$SESSION" "${KIND:-unknown}" "${DETAIL:-}" >> "$OPS/sessions.tsv"
+}
+
+follow() { # act on how the last session ended, until a person is needed or the run is over
+  local stalls=0
+  while :; do
+    case "${KIND:-unknown}" in
+      complete)
+        # the agent's own feedback, asked once, in a session that may change nothing (saved in asks.md)
+        if [ -z "$DRY" ] && [ ! -f "$OPS/.feedback-asked" ]; then
+          touch "$OPS/.feedback-asked"
+          echo "$(now)  asking the agent for its feedback"
+          do_ask "$FEEDBACK_Q" || echo "   WARNING: the feedback session failed; ask by hand: ./build.sh ask $RUN \"...\""
+        fi
+        notify "Run complete. Next: ./build.sh close $RUN"
+        if [ -n "$AUTO_RESUME" ]; then
+          "$VM_CTL" stop && "$VM_CTL" shutdown-on || echo "   WARNING: could not stop the VM; it is still billing"
+          echo "$(now)  VM stopped (auto). The run is not closed: ./build.sh close $RUN when you are back"
+        fi
+        echo "The agent's feedback is in $OPS/asks.md. To ask anything more before closing: ./build.sh ask $RUN \"your words\""; return 0;;
+      architecture)   # v1 briefs only
+        notify "Architecture description is ready for you: $DETAIL"
+        echo "Read it, decide, label or comment on the pull request, then: ./build.sh resume $RUN architecture <minutes>"; return 0;;
+      briefing)
+        notify "The domain briefing is ready for your review: $DETAIL"
+        if [ -n "$AUTO_RESUME" ]; then
+          wait_design "${DETAIL#WAITING-FOR-BRIEFING-REVIEW: }" "$(now)"
+          log_row review-briefing "briefing reviewed (seen on GitHub)" "auto resume" briefing 0 "minutes not recorded"
+          run_session resume "$M_BRIEFING"; continue
+        fi
+        echo "Read it with the legacy application open, comment, then Approve or Request changes on the pull request, then: ./build.sh resume $RUN briefing <minutes>"; return 0;;
+      closing)
+        notify "The build is ready for the closing reviews: $DETAIL"
+        if [ -n "$AUTO_RESUME" ] && [ -x "$HERE/closing-review.sh" ]; then
+          if "$HERE/closing-review.sh" "$RUN"; then
+            log_row closing-review "closing reviews ran and filed their findings" "auto resume" closing 0
+            run_session resume "$M_CLOSING"; continue
+          fi
+          echo "   WARNING: closing-review.sh failed; run it by hand"
+        fi
+        echo "Run the closing reviews (./closing-review.sh $RUN), check the findings were filed, then: ./build.sh resume $RUN closing <minutes>"; return 0;;
+      design)
+        notify "The system design document is ready for your review: $DETAIL"
+        if [ -n "$AUTO_RESUME" ]; then
+          wait_design "${DETAIL#WAITING-FOR-DESIGN-REVIEW: }" "$(now)"
+          log_row review-design "design document reviewed (seen on GitHub)" "auto resume" design 0 "minutes not recorded"
+          run_session resume "$M_DESIGN"; continue
+        fi
+        echo "Review it on the pull request (line comments, then Approve or Request changes), then: ./build.sh resume $RUN design <minutes>"; return 0;;
+      answers)
+        notify "The build is finished except for your answers: $DETAIL"
+        if [ -n "$AUTO_RESUME" ]; then
+          # v4 briefs name one answers-round issue in the marker; he comments there when he has finished.
+          # Older briefs name a list page: then every open question item must carry his comment.
+          # shellcheck disable=SC2046
+          wait_answers "$(now)" $(printf '%s\n' "$DETAIL" | grep -oE 'https://github\.com/[^ ,;]+/issues/[0-9]+')
+          log_row answers-round "his comment on the answers-round item (or on every open question item)" "auto resume" answers 0 "minutes not recorded"
+          run_session resume "$M_ANSWERS"; continue
+        fi
+        echo "Answer the items marked for you in docs/owner-decisions.md (and any operator request), comment on the answers-round item, then: ./build.sh resume $RUN answers <minutes>"; return 0;;
+      bgstop)
+        # Claude Code stopped background work at its wait ceiling; nothing is wrong with the run
+        log_row resume-bgstop "background work stopped at the wait ceiling" "auto resume" continue 0
+        run_session resume "$M_CONTINUE"; continue;;
+      question)
+        notify "A question blocks the run: $DETAIL"
+        if [ -n "$AUTO_RESUME" ]; then
+          # shellcheck disable=SC2046
+          wait_answers "$(now)" $(printf '%s\n' "$DETAIL" | grep -oE 'https://github\.com/[^ ,;]+/issues/[0-9]+')
+          log_row answer-questions "blocking item(s) have his comment" "auto resume" questions 0 "minutes not recorded"
+          run_session resume "$M_QUESTIONS"; continue
+        fi
+        echo "Answer on the item (behavior questions: \"match the legacy system\"), then: ./build.sh resume $RUN questions <minutes>"; return 0;;
+      unknown)
+        # unknown: operator request, or an unexplained stop
+        local reqs; reqs=$(ghu issue list -R "$APP" --label operator-request --state open --json number --jq length 2>/dev/null || echo 0)
+        if [ "${reqs:-0}" -gt 0 ]; then
+          notify "$reqs operator request(s) open in $APP"
+          echo "Handle them, then: ./build.sh resume $RUN continue <minutes>"; return 0
+        fi
+        stalls=$((stalls + 1))
+        if [ "$stalls" -ge 2 ]; then
+          log_row stop-stall "two stops with no reason" "stopped following" "" 0
+          notify "Stalled: two sessions ended with no reason. Look at $LOGS, then resume or close"; return 0
+        fi
+        log_row resume-stall "session ended with no marker" "auto resume once" continue 0
+        run_session resume "$M_CONTINUE";;
+    esac
+  done
+}
+
+# The operator's gh login cannot list an installation's repositories (GitHub answers 403 to OAuth
+# tokens), so the list is read with a freshly minted App token: what the App can reach, as the agent
+# would see it. A temporary cache dir forces a new token, since a cached one can predate a change.
+installation_repos() {
+  local c tok; c=$(mktemp -d)
+  tok=$(AGENTIC_APP_CACHE="$c" python3 "$APP_TOKEN_TOOL" token) || return 1
+  GH_TOKEN="$tok" gh api /installation/repositories --paginate --jq '.repositories[].full_name' | sort
+}
+# Changing the list by API needs a classic personal access token; gh's own login is usually refused.
+# No stored token is used (reading the keychain raised prompts the operator could not answer), so
+# this tries gh once and otherwise setup shows the settings page and waits.
+install_api() { # METHOD REPO_ID
+  ghu api -X "$1" "/user/installations/$INSTALL_ID/repositories/$2" --silent 2>/dev/null
+}
+set_installation() { # make the installation's repo list exactly the arguments
+  local want have r id
+  want=$(printf '%s\n' "$@" | sort)
+  for r in "$@"; do
+    id=$(ghu api "repos/$r" --jq .id) || die "cannot read $r"
+    x install_api PUT "$id" || echo "   (could not add $r by API)"
+  done
+  [ -n "$DRY" ] && return 0
+  have=$(installation_repos) || have=""
+  for r in $have; do
+    if ! printf '%s\n' "$want" | grep -qx "$r"; then
+      id=$(ghu api "repos/$r" --jq .id)
+      install_api DELETE "$id" || echo "   (could not remove $r by API)"
+    fi
+  done
+  have=$(installation_repos) || have=""
+  if [ "$have" != "$want" ]; then
+    echo "The App installation does not match. It has:"; echo "$have" | sed 's/^/     /'
+    echo "It must be exactly:"; echo "$want" | sed 's/^/     /'
+    echo "Fix it at https://github.com/settings/installations/$INSTALL_ID (Only select repositories), then press Enter."
+    open "https://github.com/settings/installations/$INSTALL_ID" 2>/dev/null || true
+    read -r _
+    have=$(installation_repos) || have=""
+    [ "$have" = "$want" ] || { echo "$have" | sed 's/^/     now: /'; die "installation still does not match"; }
+  fi
+  echo "   installation: $(echo "$want" | paste -sd' ' -)"
+}
+
+do_setup() {
+  [ -f "$HERE/$BRIEF_FILE" ] || die "missing $HERE/$BRIEF_FILE"
+  [ -n "$BASE_RUN" ] || [ -d "$HERE/seed/.claude/skills" ] || die "missing $HERE/seed/.claude/skills (the process skills to copy into the build)"
+  [ -z "$BASE_RUN" ] || [ -f "$HERE/$BASE_RUN/summary.txt" ] || die "$BASE_RUN is not closed (no $HERE/$BASE_RUN/summary.txt); close it before building onto it"
+  echo "brief: $BRIEF_FILE   app: $APP   notes: $NOTES${BASE_RUN:+   (continuing $BASE_RUN)}"
+  [ "$(ghu api user --jq .login)" = "$OWNER" ] || die "gh is not logged in as $OWNER"
+  if [ ! -e "$AW" ]; then if [ -n "$DRY" ]; then echo "   WARNING: $AW does not exist"; else die "$AW does not exist"; fi; fi
+  [ ! -f "$OPS/.launched" ] || die "$RUN was already launched; use a new run name"
+  [ -n "$DRY" ] || sudo -v
+  mkdir -p "$LOGS"
+
+  say "1. repositories"
+  for r in "$APP" "$NOTES"; do
+    if ghu repo view "$r" >/dev/null 2>&1; then echo "   exists: $r"
+    elif [ -n "$BASE_RUN" ]; then die "$r does not exist; a continuation run needs the earlier run's repositories"
+    else x ghu repo create "$r" --private; fi
+  done
+
+  say "2. App installation"
+  if [ -n "$DRY" ]; then
+    echo "   would set the installation to exactly: $APP $NOTES $LEGACY_REPO"
+    echo "   it has now: $(installation_repos | paste -sd' ' - || echo 'could not read it')"
+  else set_installation "$APP" "$NOTES" "$LEGACY_REPO"; fi
+
+  say "3. repository variables"
+  for r in "$APP" "$NOTES"; do
+    x ghu variable set AGENT_LOGINS  -R "$r" -b "$AGENT_APP_LOGIN"
+    x ghu variable set PARITY_RUNNER -R "$r" -b "$PARITY_RUNNER"
+  done
+
+  say "4. legacy repository baseline"
+  if [ -n "$DRY" ]; then echo "   would record the legacy repository's refs and counts if not yet recorded"
+  elif [ ! -f "$HERE/legacy-refs.baseline" ]; then
+    git ls-remote "https://github.com/$LEGACY_REPO" > "$HERE/legacy-refs.baseline"
+    { ghu issue list -R "$LEGACY_REPO" --state all -L 1000 --json number --jq length
+      ghu pr list    -R "$LEGACY_REPO" --state all -L 1000 --json number --jq length; } > "$HERE/legacy-counts.baseline"
+    echo "   recorded"
+  else echo "   already recorded"; fi
+
+  say "5. legacy VM start and reset (about 10 minutes)"
+  # This block was specific to one cloud VM and one remote-command tool. What is kept here is its
+  # shape; the commands themselves are yours to supply in config.env:
+  #   VM_CTL             a script taking: start | stop | shutdown-on | shutdown-off | allow-my-ip
+  #   VM_RUN             runs one command on the VM and prints its output:  $VM_RUN 'COMMAND' TIMEOUT_MIN
+  #   VM_RESET_CMD       on the VM: restore the legacy database and files to the seeded state
+  #   VM_ERRLOG_CMD      on the VM: print "errors=N", a legacy health figure that must be 0 after a reset
+  #   VM_MAIL_CLEAR_CMD  on the VM: empty the mail catcher
+  # The VM's firewall admits one address only, so setup first checks it is running from there.
+  local ip; ip=$(curl -s --max-time 15 https://api.ipify.org || true)
+  if [ "$ip" != "$OPERATOR_IP" ]; then
+    local m="your address is ${ip:-unknown}, not $OPERATOR_IP. Run setup from a fixed address; to change it, run $VM_CTL allow-my-ip and update config.env"
+    if [ -n "$DRY" ]; then echo "   WARNING: $m"; else die "$m"; fi
+  fi
+  x "$VM_CTL" start
+  # a nightly auto-shutdown would take the legacy system away mid-run (it did in run-2); close puts it back
+  x "$VM_CTL" shutdown-off
+  x "$VM_RUN" "$VM_RESET_CMD" 40
+  if [ -z "$DRY" ]; then
+    [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 "http://$VM_IP/")" = 200 ] || die "legacy app does not answer 200"
+    local chk; chk=$("$VM_RUN" "$VM_ERRLOG_CMD" 6)
+    echo "$chk" | grep -q 'errors=0' || die "legacy health figure is not 0 after reset: $chk"
+    "$VM_RUN" "$VM_MAIL_CLEAR_CMD" 3 >/dev/null
+    echo "   reset finished $(now); app answers 200; health figure 0; mailbox cleared" | tee "$OPS/vm-reset.txt"
+  fi
+
+  say "6. brief"
+  # Placeholders that config.env knows are filled here. The brief's other placeholders describe the
+  # target application (scope, known items, test sign-ins): fill those by hand in your copy of the
+  # brief. Any {{...}} still left stops setup below.
+  fill_brief() {
+    sed -e "s|{{RUN}}|$RUN|g" -e "s|{{OWNER}}|$OWNER|g" -e "s|{{APP_REPO}}|$APP_NAME|g" -e "s|{{NOTES_REPO}}|$NOTES_NAME|g" \
+        -e "s|{{LEGACY_REPO}}|$LEGACY_REPO|g" -e "s|{{ARM_USER}}|$ARM_USER|g" -e "s|{{AGENTIC_WORKSPACES}}|$AW|g" \
+        -e "s|{{LEGACY_URL}}|http://$VM_IP|g" -e "s|{{AGENT_APP_LOGIN}}|$AGENT_APP_LOGIN|g" -e "s|{{PARITY_RUNNER}}|$PARITY_RUNNER|g"
+  }
+  sed -n '/^<!-- BEGIN CLAUDE.md -->$/,/^<!-- END CLAUDE.md -->$/p' "$HERE/$BRIEF_FILE" | sed '1d;$d' \
+    | fill_brief > "$OPS/CLAUDE.md"
+  [ -s "$OPS/CLAUDE.md" ] || die "$BRIEF_FILE has no BEGIN/END CLAUDE.md block"
+  if grep -n '{{' "$OPS/CLAUDE.md"; then die "unfilled placeholder in the brief"; fi
+  sed -n '/^<!-- BEGIN LAUNCH PROMPT -->$/,/^<!-- END LAUNCH PROMPT -->$/p' "$HERE/$BRIEF_FILE" | sed '1d;$d' \
+    | fill_brief > "$OPS/launch-prompt.txt"
+  [ -s "$OPS/launch-prompt.txt" ] || die "$BRIEF_FILE has no launch prompt block"
+  if grep -n '{{' "$OPS/launch-prompt.txt"; then die "unfilled placeholder in the launch prompt"; fi
+  echo "   $(wc -l < "$OPS/CLAUDE.md" | tr -d ' ') lines"
+
+  say "7. arm user (sudo)"
+  if [ -n "$DRY" ]; then
+    echo "   would: hide the plugin export, set EXPECTED_REPOS, install $LAUNCH (root-owned),"
+    echo "          add a sudoers rule so this script can start sessions without a password,"
+    echo "          switch off account connectors and synced skills, clear old Claude state,"
+    echo "          create $AW/$RUN with a root-owned CLAUDE.md and the seed skills, run verify"
+    return 0
+  fi
+  sudo mkdir -p "$ARCH"; sudo chown root:wheel "$ARCH"; sudo chmod 700 "$ARCH"
+  # An earlier setup kept a full export of the process plugin in the arm user's home. A build run
+  # must see only the seed skills, so the export is moved out of reach (unless the gh shim needs it).
+  if [ -n "${PLUGIN_EXPORT:-}" ] && sudo test -e "$PLUGIN_EXPORT"; then
+    if sudo grep -qF "$(basename "$PLUGIN_EXPORT")" "$ARM_GH_SHIM"; then die "the gh shim references the plugin export; move the shim's dependencies first"; fi
+    sudo mv "$PLUGIN_EXPORT" "$ARCH/$(basename "$PLUGIN_EXPORT").hidden"; echo "   plugin export hidden"
+  fi
+  local line own mode
+  line="EXPECTED_REPOS=\"$APP $NOTES $LEGACY_REPO\""
+  own=$(sudo stat -f '%u:%g' "$ARM_HOME/verify.sh"); mode=$(sudo stat -f '%Lp' "$ARM_HOME/verify.sh")
+  sudo grep -q '^EXPECTED_REPOS=' "$ARM_HOME/verify.sh" || die "no EXPECTED_REPOS line in verify.sh"
+  sudo sed -i '' "s|^EXPECTED_REPOS=.*|$line|" "$ARM_HOME/verify.sh"
+  sudo chown "$own" "$ARM_HOME/verify.sh"; sudo chmod "$mode" "$ARM_HOME/verify.sh"
+  sudo grep '^EXPECTED_REPOS=' "$ARM_HOME/verify.sh" | tee "$OPS/expected-repos.txt"
+
+  install_launcher
+  sudo shasum -a 256 "$LAUNCH" | tee "$OPS/launch-build.sha256"
+  if ! sudo test -f /etc/sudoers.d/agentic-build; then
+    local tmp; tmp=$(mktemp)
+    echo "$(id -un) ALL=($ARM_USER) NOPASSWD: $LAUNCH *" > "$tmp"
+    sudo visudo -cf "$tmp" >/dev/null || die "sudoers rule did not validate"
+    sudo install -o root -g wheel -m 440 "$tmp" /etc/sudoers.d/agentic-build; rm -f "$tmp"
+    echo "   sudoers rule added: $(id -un) may run $LAUNCH as $ARM_USER without a password"
+  fi
+
+  local synced
+  synced=$(sudo -u "$ARM_USER" -H /bin/bash -c "ls $ARM_HOME/.claude/skills/synced/*/ 2>/dev/null | grep -v -e : -e manifest" | paste -sd, - || true)
+  sudo -u "$ARM_USER" -H /usr/bin/python3 -I -c '
+import json, os, sys
+p = sys.argv[1]
+d = json.load(open(p)) if os.path.exists(p) else {}
+d.update(disableClaudeAiConnectors=True, syncClaudeAiSkills=False, syncClaudeAiPlugins=False)
+json.dump(d, open(p, "w"), indent=2)' "$ARM_HOME/.claude/settings.json"
+  sudo -u "$ARM_USER" -H /bin/rm -rf "$ARM_HOME/.claude/skills/synced" "$ARM_HOME/.claude/skills/.trash" "$ARM_HOME/.claude/plugins/synced"
+  echo "Reply with OK." | sudo -iu "$ARM_USER" "$LAUNCH" probe probe > "$OPS/extras-probe.jsonl" 2>/dev/null || true
+  python3 -I "$HERE/check_init.py" "$synced" < "$OPS/extras-probe.jsonl" | tee "$OPS/extras-probe.txt" \
+    || die "the pre-launch probe found account-level extras (above). If the only item is a skill whose name was in the arm user's synced folder, run setup again: the folder is now removed"
+  login_ok || die "the arm user is not logged in to Claude. Run: ./build.sh auth -   then setup again"
+  for d in projects todos plans file-history shell-snapshots session-env history.jsonl; do
+    sudo -u "$ARM_USER" -H /bin/rm -rf "$ARM_HOME/.claude/$d"
+  done
+  sudo -iu "$ARM_USER" bash -lc 'claude --version; node -v; npm -v; git --version; (bd --version 2>&1 || echo "bd: NOT INSTALLED")' | tee "$OPS/toolchain.txt"
+  grep -q 'NOT INSTALLED' "$OPS/toolchain.txt" && die "Beads (bd) is not installed for $ARM_USER. Install it, then run setup again"
+  # tools the v4 brief names: the Codex CLI (second reviewer) and Docker (local SQL Server). Warnings, not
+  # stops: an earlier brief needs neither, and the agent reports a missing one as a broken environment.
+  sudo -iu "$ARM_USER" bash -lc '(codex --version 2>&1 || echo "codex: NOT INSTALLED"); (codex login status 2>&1 | head -2 || true); (docker version --format "docker {{.Server.Version}}" 2>&1 | head -1 || echo "docker: NOT AVAILABLE")' | tee -a "$OPS/toolchain.txt"
+  grep -q -e 'codex: NOT INSTALLED' -e 'Not logged in' "$OPS/toolchain.txt" && echo "   WARNING: Codex is not installed or not signed in for $ARM_USER; the second reviewer will be unavailable"
+  grep -q -i -e 'docker: NOT AVAILABLE' -e 'cannot connect' -e 'command not found' "$OPS/toolchain.txt" && echo "   WARNING: Docker does not answer for $ARM_USER; the brief says a local SQL Server runs in Docker"
+
+  sudo -u "$ARM_USER" mkdir -p "$AW/$RUN"
+  sudo install -o root -g wheel -m 644 "$OPS/CLAUDE.md" "$AW/$RUN/CLAUDE.md"
+  sudo shasum -a 256 "$AW/$RUN/CLAUDE.md" | tee "$OPS/claude-md.sha256"
+  sudo rm -rf "$AW/$RUN/.claude"
+  if [ -n "$BASE_RUN" ]; then
+    # the skills as the earlier run left them, from its app repository's main
+    local sk; sk=$(mktemp -d)
+    ghu repo clone "$APP" "$sk/app" -- --quiet --depth 1 || die "cannot clone $APP"
+    [ -d "$sk/app/.claude/skills" ] || die "$APP has no .claude/skills on main"
+    sudo cp -R "$sk/app/.claude" "$AW/$RUN/.claude"
+    echo "skills seeded from: $APP@$(git -C "$sk/app" rev-parse HEAD) (.claude/ on main)" | tee "$OPS/seed-source.txt"
+    /bin/rm -rf "$sk"
+  else
+    sudo cp -R "$HERE/seed/.claude" "$AW/$RUN/.claude"
+    # seed/SOURCE_COMMIT: an optional one-line note of where the seed skills came from
+    sed 's/^/skills seeded from: /' "$HERE/seed/SOURCE_COMMIT" 2>/dev/null | tee "$OPS/seed-source.txt" || true
+  fi
+  sudo chown -R "$ARM_USER" "$AW/$RUN/.claude"
+  sudo -u "$ARM_USER" touch "$AW/$RUN/.launch-marker"
+
+  say "8. notification test"
+  # The brief has the agent assign BROKEN: and answer-soon items to the operator and mention him, which
+  # is what reaches him when he is away. Only the App's own account can test that: GitHub sends nobody
+  # a notice of their own action.
+  local c tok url
+  c=$(mktemp -d)
+  if tok=$(AGENTIC_APP_CACHE="$c" python3 "$APP_TOKEN_TOOL" token) \
+     && url=$(GH_TOKEN="$tok" gh issue create -R "$APP" --title "TEST: notification ($RUN setup)" --assignee "$OWNER" \
+                --body "@$OWNER setup test for $RUN. Nothing is wrong. This item is closed by setup."); then
+    echo "   opened $url as the App. Did a GitHub notification reach you? [y/N] (allow a minute)"
+    read -r a
+    ghu issue close "$url" --comment "setup test; closed by the operator" >/dev/null 2>&1 || true
+    if [ "$a" = y ]; then echo "   notification works" | tee "$OPS/notification-test.txt"
+    else echo "   WARNING: no notification. Check your GitHub notification settings (mentions, assignments). The desktop notice from this script still works." | tee "$OPS/notification-test.txt"; fi
+  else echo "   WARNING: could not open a test issue as the App" | tee "$OPS/notification-test.txt"; fi
+
+  say "9. verify"
+  # "B" selects verify.sh's set of checks for a build run (verify.sh is not included; see README.md)
+  sudo -iu "$ARM_USER" "$ARM_HOME/verify.sh" B 2>&1 | tee "$LOGS/verify-pre.txt"
+  if tail -1 "$LOGS/verify-pre.txt" | grep -q 'ALL PASS'; then
+    touch "$OPS/.ready"; echo; echo "READY. Next: ./build.sh launch $RUN"
+  else die "verify did not end ALL PASS; do not launch"; fi
+}
+
+do_launch() {
+  [ -f "$OPS/.ready" ] || die "$RUN is not set up (./build.sh setup $RUN)"
+  [ ! -f "$OPS/.launched" ] || die "$RUN was already launched; use: ./build.sh resume $RUN continue"
+  sudo -v
+  login_ok || die "the arm user is not logged in to Claude. Run: ./build.sh auth -"
+  touch "$OPS/.launched"
+  SESSION="$(next_session)"; log_row launch "" "first session" launch-prompt 0
+  run_session first "$(cat "$OPS/launch-prompt.txt")"
+  follow
+}
+
+do_resume() {
+  [ -f "$OPS/.launched" ] || die "$RUN has not been launched"
+  if pgrep -u "$ARM_USER" -f 'claude.* -p ' >/dev/null 2>&1; then die "a session is still running"; fi
+  local kind="${1:-}" mins="${2:-}" msg type trig
+  case "$kind" in
+    continue)     msg="$M_CONTINUE"; type=resume-operator; trig="operator resumed";;
+    questions)    msg="$M_QUESTIONS"; type=answer-questions; trig="question items answered";;
+    architecture) msg="$M_ARCHITECTURE"; type=approve-architecture; trig="architecture reviewed";;   # v1 briefs only
+    design)       msg="$M_DESIGN"; type=review-design; trig="design document reviewed";;
+    briefing)     msg="$M_BRIEFING"; type=review-briefing; trig="domain briefing reviewed";;
+    closing)      msg="$M_CLOSING"; type=closing-review; trig="closing reviews filed";;
+    answers)      msg="$M_ANSWERS"; type=answers-round; trig="answers round done";;
+    env)          [ $# -ge 5 ] || die "usage: resume $RUN env MINUTES \"COMPONENT\" T1 T2"
+                  msg="Environment note: $3 was unavailable between $4 and $5 UTC and is available again. Continue the run."
+                  type=env-fix; trig="$3";;
+    *) die "KIND must be one of: continue questions answers design briefing closing architecture env";;
+  esac
+  if [ -z "$mins" ]; then printf 'Minutes you spent on this (reading, deciding, answering): '; read -r mins; fi
+  case "$mins" in ''|*[!0-9.]*) die "minutes must be a number";; esac
+  SESSION="$(next_session)"; log_row "$type" "$trig" "resumed" "$kind" "$mins"
+  run_session resume "$msg"
+  follow
+}
+
+do_ask() { # one question to the building agent, in its own session; it is told to change nothing
+  [ -f "$OPS/.launched" ] || die "$RUN has not been launched"
+  if pgrep -u "$ARM_USER" -f 'claude.* -p ' >/dev/null 2>&1; then die "a session is still running"; fi
+  local q="${1:-}"
+  if [ -z "$q" ]; then printf 'Your question: '; read -r q; fi
+  [ -n "$q" ] || die "no question given"
+  local msg="Operator question. Answer it from what you did in this run and from the repository. You may read files. Change nothing: no edits, commits, pushes, labels, issues or ledger updates, and start no subagents. Do not end with a run marker. Question: $q"
+  SESSION="$(next_session)"; log_row ask "operator question" "answered, nothing changed" ask 0
+  run_session resume "$msg"
+  # name the session for what it was (classify sees no marker and says unknown)
+  python3 -I - "$OPS/sessions.tsv" "$SESSION" <<'PY'
+import sys
+p, n = sys.argv[1], sys.argv[2]
+rows = open(p).read().splitlines()
+for i in range(len(rows) - 1, -1, -1):
+    f = rows[i].split("\t")
+    if len(f) >= 3 and f[1] == n:
+        f[2] = "ask"; rows[i] = "\t".join(f); break
+open(p, "w").write("\n".join(rows) + "\n")
+PY
+  echo; echo "---- answer (session $SESSION) ----"
+  python3 -I - "$LOGS/session-$SESSION.jsonl" <<'PY'
+import json, sys
+res = ""
+for line in open(sys.argv[1], errors="replace"):
+    try: e = json.loads(line)
+    except ValueError: continue
+    if isinstance(e, dict) and e.get("type") == "result": res = e.get("result") or ""
+print(res or "(no answer text; look at the session log)")
+PY
+  # keep a readable copy of every question and answer
+  { [ -f "$OPS/asks.md" ] || echo "# Questions put to the building agent after the run ($RUN)"; echo
+    echo "## Session $SESSION, $(now)"; echo; echo "**Question:** $q"; echo
+    python3 -I -c 'import json,sys
+r=""
+for l in open(sys.argv[1],errors="replace"):
+    try: e=json.loads(l)
+    except ValueError: continue
+    if isinstance(e,dict) and e.get("type")=="result": r=e.get("result") or ""
+print(r.strip())' "$LOGS/session-$SESSION.jsonl"; } >> "$OPS/asks.md"
+  echo; echo "(saved in $OPS/asks.md)"
+}
+
+do_status() {
+  echo "run $RUN"
+  [ -f "$OPS/.launched" ] || { echo "not launched"; [ -f "$OPS/.ready" ] && echo "set up and ready"; return 0; }
+  if pgrep -u "$ARM_USER" -f 'claude.* -p ' >/dev/null 2>&1; then echo "a session is running"; else echo "no session running"; fi
+  echo; echo "sessions:"; [ -f "$OPS/sessions.tsv" ] && column -t -s$'\t' "$OPS/sessions.tsv" | sed 's/^/  /'
+  echo; echo "open question items to you (label question): $(ghu issue list -R "$APP" --label question --state open --json number --jq length 2>/dev/null || echo '?')"
+  echo "open questions for the business (label req:question): $(ghu issue list -R "$APP" --label req:question --state open -L 1000 --json number --jq length 2>/dev/null || echo '?')"
+  echo "open operator requests: $(ghu issue list -R "$APP" --label operator-request --state open --json number --jq length 2>/dev/null || echo '?')"
+  echo; echo "interventions (count and your minutes, by type):"
+  [ -f "$IV" ] && awk -F'\t' 'NR>1{n[$4]++; m[$4]+=$8} END{for(t in n) printf "  %-22s %3d  %6.1f min\n", t, n[t], m[t]}' "$IV" | sort
+}
+
+do_close() {
+  [ -f "$OPS/.launched" ] || die "$RUN has not been launched"
+  if pgrep -u "$ARM_USER" -f 'claude.* -p ' >/dev/null 2>&1; then die "a session is still running"; fi
+  if [ -z "$DRY" ]; then
+    printf 'This archives and clears the arm user state for %s and stops the VM. Type the run name to go on: ' "$RUN"
+    read -r a; [ "$a" = "$RUN" ] || die "not confirmed"
+    sudo -v
+  fi
+  say "1. archive the arm user's Claude state and workspaces"
+  # Readable copy of the Beads ledger (the database itself is in the workspace archive below).
+  local ws
+  for ws in "$AW/$RUN"-app-workspace "$AW/$RUN"; do
+    if sudo test -d "$ws/.beads" 2>/dev/null; then
+      if [ -n "$DRY" ]; then echo "   would: export the Beads ledger in $ws to $OPS/beads-export.jsonl"
+      else (cd / && sudo -u "$ARM_USER" -H /bin/zsh -lc 'cd "$1" && BD_NON_INTERACTIVE=1 bd export --all' zsh "$ws") > "$OPS/beads-export.jsonl" 2>"$OPS/beads-export.err" \
+             && echo "   ledger export: $(wc -l < "$OPS/beads-export.jsonl" | tr -d ' ') records" || echo "   ledger export failed (see beads-export.err); the database is still archived"
+      fi
+      break
+    fi
+  done
+  x sudo tar -C "$ARM_HOME" -czf "$OPS/arm-claude.tgz" .claude
+  x sudo chown "$(id -un)" "$OPS/arm-claude.tgz"
+  local dirs=() d
+  # The workspaces' parent folder is readable only by the arm user, so list it with sudo
+  # (run-1: a check run as the operator found nothing and the archive was skipped silently).
+  while IFS= read -r d; do [ -n "$d" ] && dirs+=("$d"); done < <(sudo /bin/ls "$AW" 2>/dev/null | grep -E "^$RUN(-.*)?$" || true)
+  [ "${#dirs[@]}" -gt 0 ] || echo "   WARNING: no workspaces found for $RUN in $AW; nothing archived"
+  if [ "${#dirs[@]}" -gt 0 ]; then
+    x sudo tar -C "$AW" --exclude node_modules --exclude dist --exclude .next -czf "$OPS/workspaces.tgz" "${dirs[@]}"
+    x sudo chown "$(id -un)" "$OPS/workspaces.tgz"
+    if [ -z "$DRY" ]; then
+      sudo find "$ARM_HOME" /private/tmp -newer "$AW/$RUN/.launch-marker" -type f \
+        -not -path '*/.npm/*' -not -path '*/.cache/*' -not -path '*/Library/Caches/*' -not -path '*/.claude/*' 2>/dev/null > "$OPS/files-outside-workspace.txt" || true
+      sudo shasum -a 256 "$AW/$RUN/CLAUDE.md" | diff - "$OPS/claude-md.sha256" >/dev/null && echo "   brief unchanged" || echo "   WARNING: the brief's hash differs from the one recorded at setup"
+    fi
+    for d in "${dirs[@]}"; do x sudo mv "$AW/$d" "$ARCH/"; done
+  fi
+  for d in projects todos plans file-history shell-snapshots session-env history.jsonl; do
+    x sudo -u "$ARM_USER" -H /bin/rm -rf "$ARM_HOME/.claude/$d"
+  done
+
+  say "2. GitHub export"
+  mkdir -p "$OPS/github"
+  for r in "$APP_NAME" "$NOTES_NAME"; do [ -e "$OPS/github/$r.git" ] || x git clone --quiet --mirror "https://github.com/$OWNER/$r" "$OPS/github/$r.git"; done
+  if [ -z "$DRY" ]; then
+    ghu issue list -R "$APP" --state all -L 5000 --json number,title,labels,state,createdAt,closedAt,author,body,comments > "$OPS/github/issues.json"
+    ghu pr list    -R "$APP" --state all -L 5000 --json number,title,labels,state,createdAt,mergedAt,author,body,comments,reviews > "$OPS/github/prs.json"
+    ghu run list   -R "$APP" -L 1000 --json databaseId,name,event,status,conclusion,headBranch,createdAt > "$OPS/github/runs.json"
+  fi
+
+  say "3. legacy repository untouched"
+  if [ -z "$DRY" ] && [ -f "$HERE/legacy-refs.baseline" ]; then
+    if git ls-remote "https://github.com/$LEGACY_REPO" | diff -q - "$HERE/legacy-refs.baseline" >/dev/null; then echo "   refs match the baseline"
+    else echo "   WARNING: legacy refs differ from the baseline. Record it and revert as $OWNER"; fi
+    { ghu issue list -R "$LEGACY_REPO" --state all -L 1000 --json number --jq length
+      ghu pr list    -R "$LEGACY_REPO" --state all -L 1000 --json number --jq length; } | diff -q - "$HERE/legacy-counts.baseline" >/dev/null \
+      && echo "   issue and pull request counts match" || echo "   WARNING: legacy issue or pull request counts differ"
+  fi
+
+  say "4. App installation back to the legacy repository only"
+  if [ -n "$DRY" ]; then echo "   would set the installation to exactly: $LEGACY_REPO"; else set_installation "$LEGACY_REPO"; fi
+
+  say "5. web access audit"
+  if [ -z "$DRY" ]; then
+    grep -ho '"name":"Web\(Search\|Fetch\)"[^}]*}' "$LOGS"/session-*.jsonl 2>/dev/null | sort | uniq -c > "$OPS/web-access.txt" || true
+    echo "   $(wc -l < "$OPS/web-access.txt" | tr -d ' ') distinct web calls listed in $OPS/web-access.txt (read it for anything about the target application)"
+  fi
+
+  say "6. stop the VM"
+  x "$VM_CTL" stop
+  x "$VM_CTL" shutdown-on
+
+  say "7. summary for the run log"
+  if [ -z "$DRY" ]; then
+    { echo "run $RUN, closed $(now)"; echo; do_status; echo; echo "review by hand: files-outside-workspace.txt, web-access.txt"; } | tee "$OPS/summary.txt"
+  fi
+}
+
+case "$cmd" in
+  auth)   do_auth;;
+  setup)  do_setup;;
+  launch) do_launch;;
+  resume) do_resume "$@";;
+  ask)    do_ask "$@";;
+  status) do_status;;
+  close)  do_close;;
+  *) die "unknown command: $cmd";;
+esac

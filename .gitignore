@@ -1,0 +1,8 @@
+config.env
+operator/config.env
+operator/*/
+operator/brief*.md
+operator/*.baseline
+*.tgz
+__pycache__/
+.DS_Store
