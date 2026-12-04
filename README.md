@@ -60,11 +60,14 @@ The agent skills are in [schraj/agentic-sdlc-skills](https://github.com/schraj/a
 - **Reviewed afterwards by sessions that built nothing, run 3 was judged not acceptable for
   production** (no throttling on credential endpoints, no deployment path, unsafe defaults, an open
   redirect). A second model family's review: withhold acceptance, 23 findings, 12 high. The two
-  reviewers found largely different problems.
+  reviewers found largely different problems. In run 3 these reviews came after the run had ended,
+  so nothing was fixed. Brief v4 makes them a stage of the run: the findings go back to the building
+  agent for one fix round, each fix starting from a failing test, before the run can close.
 - **Found only when someone opened the running application:** it ships no stylesheet, and following
   its README from a fresh clone does not give a working application. No score, review or report had
   flagged this.
-- **Run 4** (one feature, every stage and gate) is in progress. No outcome yet.
+- **Run 4** (one feature, every stage and gate) is in progress, and is the first run to include the
+  closing reviews and the fix round. No outcome yet.
 
 ## Limitations
 

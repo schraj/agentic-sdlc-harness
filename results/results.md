@@ -74,6 +74,13 @@ Three reviews were made afterwards by sessions that had built nothing.
 **A review by a second model family** concluded: withhold acceptance. It made 23 findings, 12 of
 them high, mostly in business logic. The two families' reviewers found largely different problems.
 
+**These reviews were made after run 3 had ended, so none of their findings was fixed.** That is the
+main change in brief v4: the same reviews now run as a stage, before the run closes. Their findings
+are filed as issues, and the building agent gets one fix round, in which each fix starts from a
+failing test and a finding it disputes is argued in the issue, not closed. The findings as first
+written are kept as the run's result; the fix round is reported separately. Run 4 is the first run
+to do this.
+
 The same reviews also found things to rely on: the application code itself is small, and staff
 authorisation fails closed, with a test that walks every route as many different users.
 
@@ -113,6 +120,8 @@ is a check of the process, not of how much gets built.
 - **Design gate:** two rounds. The operator asked for a separate API; the agent revised.
 - The approved design was about 20,000 words, and an assumption that was the operator's to answer
   sat deep inside it.
+- Still to come: the closing reviews, the fix round and the handover stage, none of which has run
+  before.
 - **No outcome yet.**
 
 ## Limits of all of this
