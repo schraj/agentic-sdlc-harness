@@ -1,5 +1,11 @@
 # tools
 
+Helper scripts the brief and the operator's scripts use. In a run they sit in `.claude/tools/` of the
+agent's launch directory (see `../skills/README.md` for the layout). Python 3 standard library only.
+
+All three are published as a reference from a working setup; they have not been run from this
+repository as-is.
+
 ## req-view.py
 
 Writes one self-contained HTML page that shows a run's requirements as a tree (epics, features,
@@ -11,16 +17,30 @@ each gate: search, filter to stories with a question, a legacy bug, no test, or 
 python3 req-view.py <app-checkout> <out.html> [--repo OWNER/RUN-app]
 ```
 
-- `<app-checkout>` must hold `requirements/requirements.json` (written by the `reconcile` skill in
-  [schraj/agentic-sdlc-skills](https://github.com/schraj/agentic-sdlc-skills)) and Playwright specs
-  under `e2e/specs/` whose test titles carry story ids in square brackets.
+- `<app-checkout>` must hold `requirements/requirements.json` (written by the `reconcile` skill) and
+  Playwright specs under `e2e/specs/` whose test titles carry story ids in square brackets.
 - `--repo` adds a link from each item to its GitHub issue; it needs `gh` signed in with read access.
-- Python 3 standard library only.
 
-In a run the brief has the agent regenerate the page before each gate and at the end (stage 3.4), from
-`.claude/tools/` in its launch directory.
+The brief has the agent regenerate the page before each gate and at the end (stage 3.4). The page
+carries whatever the requirements carry. For a legacy application that usually includes names and
+hosts, so do not publish a generated page without reading it.
 
-The page carries whatever the requirements carry. For a legacy application that usually includes
-names and hosts, so do not publish a generated page without reading it.
+## trace.py
 
-Published as a reference from a working setup; it has not been run from this repository as-is.
+Traces the design's numbered statements (`- **A<n>:** …` lines in `docs/system-design.md`) to the
+tests whose titles carry `[A<n>]`, and writes `docs/trace.md`. The link comes from the test titles,
+never from what a contract declares.
+
+```
+python3 trace.py [--repo .] [--design docs/system-design.md] [--junit GLOB ...] [-o docs/trace.md]
+```
+
+It only shows that a test names a statement. Whether that test would fail if the statement were
+broken is what the brief's bite check (stage 9.3) is for.
+
+## gh_app_token.py
+
+Lets the agent act on GitHub as a GitHub App's bot and not as a person: it mints installation tokens
+from the App's private key, caches and refreshes them, and can set up a clone or a `gh` wrapper to
+use them. It holds no identifiers; the App id and key path come from the environment or a config
+file (see the top of the file). `operator/build.sh` calls it as `APP_TOKEN_TOOL`. Needs `openssl`.

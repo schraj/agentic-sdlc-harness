@@ -1,0 +1,81 @@
+# Parity suite: specs, drivers, targets, exceptions
+
+One Playwright suite runs against every target (the legacy app and the new one). Specs say **what** the system does, from the requirements. Drivers say **how** to do it on one target's UI. A difference in results is either a defect or an approved, documented change.
+
+```
+e2e/
+  targets.json              targets: base URL, driver, reset command
+  fixtures.ts               `test` with a `driver` fixture for the current target
+  drivers/
+    driver.ts               the Driver interface: login per role + domain actions
+    legacy.ts, new.ts       one implementation per target
+  specs/**/*.spec.ts        target-neutral specs, one describe per story
+  pending/**/*.spec.ts      proven on the baseline, story not built on the new system yet
+  parity-exceptions.yaml    approved differences
+playwright.config.ts        one Playwright project per target
+```
+
+## Specs
+
+- **One `describe` per story, titled with its id**: `test.describe('[S-02.01.03] Customer cancels an order', …)`. Each `test` is one acceptance criterion or one flow; the story id in the title is how results map back to requirements.
+- **Assert outcomes the user can observe**: what's listed, the message shown, the value stored as it later reads back, who received an email. Assert exact messages and values only when the requirement fixes them; otherwise assert the meaning (the item is gone, an error is shown).
+- **Use only the driver** to act and read. A spec never touches a selector, URL or framework detail. If a spec needs something the driver lacks, add a domain action to `driver.ts` and implement it in every driver.
+- **Independent and repeatable**: each test creates the data it needs with unique names (`uniq('Item')`), or relies only on the seed that every target's reset restores. No test depends on another test's leftovers or on run order.
+- **Data the seed lacks comes from setup actions**, not from skipping the rule. When a rule needs data the seed doesn't have (combinations the seed doesn't cover, a record in an unusual state), the spec creates it with the driver's `given…` actions before acting. Don't leave a rule untested on the baseline because the seed can't show it.
+- **Same spec, same expectation, every target.** Never branch on the target inside a spec. A behavior that exists on one target only is tagged in its title (`@legacy-only` or `@new-only`) and listed in the exceptions file.
+
+## Drivers
+
+- A driver does **navigation, input and reading**, nothing else: no assertions, no retries that hide failures, no translating one target's values into the other's (no mapping "Shipped" to "Dispatched"). Return what the UI shows, trimmed, as strings or plain objects.
+- **Parse formats, never meanings.** A reader may turn a display format into a plain value, so specs don't depend on presentation: a date shown as "29/10/2026" or "Oct 29, 2026" becomes `2026-10-29`; "$50,000" becomes `50000`. It never maps one word or state to another. If the requirement fixes the format, read the text as shown.
+- **Name driver methods for user goals, not screens.** `placeOrder(items)`, `listOpenOrders()`; never `clickNext()`, `fillStep2()`, `openDetailsTab()`. The interface is written first against the legacy UI, and every method shaped like a legacy screen forces the new UI to copy that screen. Review `driver.ts` for page, step and widget names before writing specs.
+- Readers return **domain data** (`listOpenOrders(): Promise<{number, placed}[]>`), so specs compare meaning, not markup.
+- **Setup actions (`given…`)** create preconditions by the target's most direct supported means, in order of preference: a script against the target's data store run through the same tooling as `reset`, a test-only seeding endpoint (new system only, disabled outside test environments), an API, and last an admin screen. They are never the behavior the spec tests, and when they go through another story's UI they must not rely on what that story's specs assert. A setup action that can't complete throws an error starting `setup:`, so triage reads the result as **broken**, not as a regression.
+- `loginAs(role)` signs in as one of the requirements' roles with the target's test accounts; credentials come from `targets.json` or environment variables, never from specs.
+- Prefer accessible locators (`getByRole`, `getByLabel`, visible text) over CSS and generated ids; legacy UIs often need CSS, and that's what drivers are for.
+- Wait for the outcome, not for time, and always with a bound: poll the condition or `locator.waitFor({ timeout })`, never a fixed sleep. A driver wait that runs into the test timeout hides what actually happened; return and let the spec's assertion report it.
+
+## `targets.json`
+
+```json
+{
+  "baseline": "legacy",
+  "targets": {
+    "legacy": { "baseURL": "https://legacy.example", "driver": "legacy", "ignoreHTTPSErrors": true,
+                "reset": "./scripts/reset-legacy.sh" },
+    "new":    { "baseURL": "http://localhost:5000", "driver": "new", "reset": "npm run db:reset" }
+  }
+}
+```
+
+`baseline` is the system whose behavior is being preserved. `reset` (optional) runs through the shell before that target's tests and must restore the seed data; when it differs per environment, take it from a variable that fails if unset (`"reset": "${LEGACY_RESET_CMD:?set it}"`) rather than defaulting to a no-op. `baseURLEnv` (optional) names an environment variable that overrides `baseURL`, for a target that lives at a different address locally and in CI; keep `baseURL` as the CI value so the workflow needs no extra setting.
+
+## Outcomes
+
+`parity.py compare` puts each test in one class, comparing the baseline with every other target:
+
+| Baseline | Other target | Class | Meaning |
+|---|---|---|---|
+| pass | pass | parity | behavior preserved |
+| pass | fail or missing | **regression** | the new system lost a behavior |
+| fail | pass | **divergence** | the systems differ; often a legacy bug fixed, or a spec that encodes the new behavior |
+| fail | fail | **broken** | the spec or the environment is wrong; fix before trusting anything else |
+| skipped or missing on the baseline | any | **not run** | no comparison was made |
+
+Every class except parity fails the run unless an exception approves it.
+
+## `parity-exceptions.yaml`
+
+```yaml
+exceptions:
+  - match: S-03.02.01                 # story id, or text in the test title
+    kind: legacy-bug                  # legacy-bug | approved-change | legacy-only | new-only
+    reason: Legacy lets a cancelled order be shipped; the new app refuses (B-04).
+    ref: B-04                         # requirements bug, question, or decision link
+```
+
+- `legacy-bug`: the new system fixes a confirmed defect (a requirements bug id).
+- `approved-change`: the business decided to change the behavior (a question id or decision link).
+- `legacy-only` / `new-only`: the behavior exists on one target by design.
+
+Each exception needs a `reason` and a `ref`. Exceptions that no longer match a difference are reported as stale, so they get removed when the behavior converges.

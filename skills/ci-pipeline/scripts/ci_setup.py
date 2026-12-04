@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+"""Install the CI/CD pipeline into an application repository, and check it (see ../SKILL.md).
+
+  ci_setup.py install [--backend dotnet|node] --backend-solution PATH --backend-project PATH   (dotnet)
+                      | --backend node --backend-dir DIR                                    (node)
+                      --frontend-dir DIR --frontend-dist DIR
+                      [--pm npm|bun] [--e2e-dir .] [--requirements PATH] [--dotnet-version 10.0.x]
+                      [--node-version 22] [--repo .] [--force]
+  ci_setup.py check [--repo .]
+
+install renders .github/workflows/ci.yml (kept if it exists, unless --force), copies the ci/ hook stubs that
+don't exist yet, and vendors this plugin's evidence gate and parity tools into .agentic/ with the process
+version, so CI needs no access to the plugin repository and every run is pinned to one process version.
+Re-run install to refresh .agentic/ after upgrading the plugin.
+
+check fails when placeholders or hook stubs remain, a path in the workflow doesn't exist, test projects
+lack the JUnit logger, the frontend has no test:ci script (or leaves $JUNIT_OUTPUT unquoted), or actionlint (when installed) reports problems.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+SKILL = Path(__file__).resolve().parents[1]
+PLUGIN = SKILL.parents[1]
+TEMPLATES = SKILL / "templates"
+VENDOR = {  # plugin path -> path under .agentic/ (keeps the action's relative path to the gate script)
+    "actions/evidence-gate/action.yml": "actions/evidence-gate/action.yml",
+    "skills/contract/scripts/evidence_gate.py": "skills/contract/scripts/evidence_gate.py",
+    "skills/parity-e2e/scripts/parity.py": "skills/parity-e2e/scripts/parity.py",
+}
+HOOKS = ("start-app.sh", "legacy-up.sh", "deploy.sh")
+# Node back end: no deploy job (nothing is deployed); db hooks give the app its database server.
+NODE_HOOKS = ("start-app.sh", "legacy-up.sh", "db-up.sh", "wait-db.sh")
+NON_PATH_ENV = {"DOTNET_NOLOGO", "DB_PASSWORD", "DATABASE_URL", "LEGACY_MEMBER_PASSWORD"}
+STUB = "is still the template stub"
+PM = {"npm": ("npm ci", "npm run"), "bun": ("bun install --frozen-lockfile", "bun run")}
+
+
+def process_version() -> str:
+    version = json.loads((PLUGIN / ".claude-plugin" / "plugin.json").read_text())["version"]
+    r = subprocess.run(["git", "-C", str(PLUGIN), "rev-parse", "--short", "HEAD"], capture_output=True, text=True)
+    dirty = subprocess.run(["git", "-C", str(PLUGIN), "status", "--porcelain"], capture_output=True, text=True)
+    sha = r.stdout.strip() + ("-dirty" if dirty.stdout.strip() else "") if r.returncode == 0 else "unknown"
+    return f"{version}+{sha}"
+
+
+def render(a, version: str) -> str:
+    install, run = PM[a.pm]
+    bun = "      - uses: oven-sh/setup-bun@v2\n" if a.pm == "bun" else ""
+    subs = {
+        "__PROCESS_VERSION__": version, "__BACKEND_SOLUTION__": a.backend_solution or "",
+        "__BACKEND_PROJECT__": a.backend_project or "", "__BACKEND_DIR__": a.backend_dir or "",
+        "__FRONTEND_DIR__": a.frontend_dir,
+        "__FRONTEND_DIST__": a.frontend_dist, "__E2E_DIR__": a.e2e_dir,
+        "__DOTNET_VERSION__": a.dotnet_version, "__NODE_VERSION__": a.node_version,
+        "__SETUP_BUN__": bun, "__PM_INSTALL__": install, "__PM_RUN__": run,
+        "__PARITY_REQUIREMENTS__": f"--requirements ${{{{ github.workspace }}}}/{a.requirements}" if a.requirements else "",
+    }
+    text = (TEMPLATES / "workflows" / ("ci-node.yml" if a.backend == "node" else "ci.yml")).read_text()
+    for k, v in subs.items():
+        text = text.replace(k, v)
+    return text
+
+
+def cmd_install(a) -> int:
+    repo = Path(a.repo)
+    version = process_version()
+    wf = repo / ".github" / "workflows" / "ci.yml"
+    if wf.exists() and not a.force:
+        print(f"exists, kept: {wf} (--force to replace)")
+    else:
+        wf.parent.mkdir(parents=True, exist_ok=True)
+        wf.write_text(render(a, version))
+        print(f"wrote {wf}")
+    for h in (NODE_HOOKS if a.backend == "node" else HOOKS):
+        dst = repo / "ci" / h
+        if dst.exists():
+            print(f"exists, kept: {dst}")
+            continue
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(TEMPLATES / "hooks" / h, dst)
+        print(f"wrote {dst} (stub: fill it in)")
+    vend = repo / ".agentic"
+    for src, dst in VENDOR.items():
+        (vend / dst).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(PLUGIN / src, vend / dst)
+    (vend / "VERSION").write_text(version + "\n")
+    print(f"vendored tools into {vend} at {version}")
+    return 0
+
+
+def workflow_paths(text: str) -> dict[str, str]:
+    env = re.search(r"^env:\n((?:  .+\n)+)", text, re.M)
+    pairs = re.findall(r"^  (\w+): (.+)$", env.group(1), re.M) if env else []
+    return {k: v.strip().strip('"') for k, v in pairs if k not in NON_PATH_ENV and not k.endswith(('_PASSWORD', '_URL'))}
+
+
+def cmd_check(a) -> int:
+    repo = Path(a.repo)
+    errs, notes = [], []
+    wf = repo / ".github" / "workflows" / "ci.yml"
+    if not wf.is_file():
+        errs.append(f"{wf} missing: run install")
+    else:
+        text = wf.read_text()
+        left = sorted(set(re.findall(r"__[A-Z_]+__", text)))
+        if left:
+            errs.append(f"ci.yml: placeholders left: {', '.join(left)}")
+        for k, v in workflow_paths(text).items():
+            # only path-valued settings (…_DIR, …_DIST, …_SOLUTION, …_PROJECT) must exist; other env values are data
+            if not re.search(r"_(DIR|DIST|SOLUTION|PROJECT)$", k):
+                continue
+            if not (repo / v).exists() and k != "FRONTEND_DIST":
+                errs.append(f"ci.yml: {k}={v} does not exist")
+    for h in (NODE_HOOKS if wf.is_file() and "Node back-end variant" in wf.read_text() else HOOKS):
+        p = repo / "ci" / h
+        if not p.is_file():
+            if h in ("legacy-up.sh", "db-up.sh"):
+                continue                                # optional hooks, checked above when present
+            errs.append(f"{p} missing")
+        elif h == "legacy-up.sh" and (repo / ".github/actions/legacy-up/action.yml").is_file():
+            continue                                    # the parity job uses the local action instead
+        elif h == "db-up.sh" and "parity-new:" in (wf.read_text() if wf.is_file() else ""):
+            continue                                    # split parity: the new app runs on its own Linux job
+        elif STUB in p.read_text():
+            (notes if h in ("legacy-up.sh", "deploy.sh") else errs).append(f"{p} is still the stub")
+    for csproj in repo.rglob("*.csproj"):
+        text = csproj.read_text(errors="replace")
+        if re.search(r"Microsoft\.NET\.Test\.Sdk|<IsTestProject>true", text) and "JunitXml.TestLogger" not in text:
+            props = [p for p in csproj.parents if (p / "Directory.Packages.props").exists() or (p / "Directory.Build.props").exists()]
+            if not any("JunitXml.TestLogger" in (p / f).read_text() for p in props
+                       for f in ("Directory.Build.props", "Directory.Packages.props") if (p / f).exists()):
+                errs.append(f"{csproj}: test project without JunitXml.TestLogger")
+    for pkg in repo.rglob("package.json"):
+        if "node_modules" in pkg.parts:
+            continue
+        scripts = json.loads(pkg.read_text()).get("scripts", {})
+        if "build" in scripts and "test:ci" not in scripts and "test" in scripts and "workspaces" not in json.loads(pkg.read_text()):
+            notes.append(f"{pkg}: no test:ci script (needed if this is the frontend)")
+        # an unquoted $JUNIT_OUTPUT splits on spaces in the path, and the runner misreads the rest as arguments
+        if re.search(r"""(?<!["'])\$\{?JUNIT_OUTPUT""", scripts.get("test:ci", "")):
+            errs.append(f'{pkg}: quote $JUNIT_OUTPUT in test:ci ("$JUNIT_OUTPUT"); paths may contain spaces')
+    if not (repo / ".agentic" / "VERSION").is_file():
+        errs.append(".agentic/ not vendored: run install")
+    if shutil.which("actionlint") and wf.is_file():
+        r = subprocess.run(["actionlint", str(wf)], capture_output=True, text=True)
+        if r.returncode:
+            errs.append("actionlint:\n" + r.stdout.strip())
+    else:
+        notes.append("actionlint not installed: workflow syntax not checked")
+    print("\n".join([f"error: {e}" for e in errs] + [f"note: {n}" for n in notes]) or "ci ok")
+    return 1 if errs else 0
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("install")
+    p.add_argument("--backend", choices=("dotnet", "node"), default="dotnet")
+    p.add_argument("--backend-solution"); p.add_argument("--backend-project"); p.add_argument("--backend-dir")
+    for opt in ("--frontend-dir", "--frontend-dist"):
+        p.add_argument(opt, required=True)
+    p.add_argument("--pm", choices=PM, default="npm")
+    p.add_argument("--e2e-dir", default=".")
+    p.add_argument("--requirements", help="requirements.json path in the repo, for parity story coverage")
+    p.add_argument("--dotnet-version", default="10.0.x")
+    p.add_argument("--node-version", default="22")
+    p.add_argument("--repo", default=".")
+    p.add_argument("--force", action="store_true")
+    p = sub.add_parser("check")
+    p.add_argument("--repo", default=".")
+    a = ap.parse_args(argv)
+    if a.cmd == "install":
+        need = ("backend_dir",) if a.backend == "node" else ("backend_solution", "backend_project")
+        missing = [n for n in need if not getattr(a, n)]
+        if missing:
+            ap.error(f"--backend {a.backend} needs " + ", ".join("--" + m.replace("_", "-") for m in missing))
+    return cmd_install(a) if a.cmd == "install" else cmd_check(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

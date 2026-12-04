@@ -1,0 +1,18 @@
+{
+  "baseline": "legacy",
+  "targets": {
+    "legacy": {
+      "baseURL": "http://localhost:8080",
+      "baseURLEnv": "LEGACY_BASE_URL",
+      "driver": "legacy",
+      "reset": "",
+      "accounts": { "Member": { "username": "member1", "passwordEnv": "LEGACY_MEMBER_PASSWORD" } }
+    },
+    "new": {
+      "baseURL": "http://localhost:5000",
+      "driver": "new",
+      "reset": "",
+      "accounts": { "Member": { "username": "member1", "passwordEnv": "NEW_MEMBER_PASSWORD" } }
+    }
+  }
+}

@@ -1,0 +1,81 @@
+name: Evidence gate
+description: Fail a PR when any contract criterion lacks passing evidence (agentic-sdlc contract skill).
+inputs:
+  junit:
+    description: Space-separated globs of JUnit XML reports produced earlier in this job.
+    default: "reports/**/*.xml"
+  contract:
+    default: .agent/contract.yaml
+  evidence:
+    default: .agent/evidence.yaml
+  approval-label:
+    description: PR label that signs off a full-tier contract.
+    default: contract-approved
+  agent-logins:
+    description: Comma-separated logins the agent acts as; their label events never count as sign-off.
+    default: ""
+  design-approvers:
+    description: Comma-separated logins whose APPROVED review on the contract's design_approval PR signs off.
+    default: ""
+  github-token:
+    default: ${{ github.token }}
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@v6
+    - name: Find human sign-off
+      id: signoff
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        PR: ${{ github.event.pull_request.number }}
+        LABEL: ${{ inputs.approval-label }}
+        AGENTS: ${{ inputs.agent-logins }}
+      run: |
+        login=""
+        if [ -n "$PR" ]; then
+          # the label must be on the PR now, and the last time it was added must have been by a non-agent
+          if gh api "repos/$GITHUB_REPOSITORY/issues/$PR/labels" --jq '.[].name' | grep -qxF "$LABEL"; then
+            actor=$(gh api --paginate "repos/$GITHUB_REPOSITORY/issues/$PR/events" \
+              --jq ".[] | select(.event == \"labeled\" and .label.name == \"$LABEL\") | .actor.login" | tail -n1)
+            if [ -n "$actor" ] && ! printf '%s\n' "${AGENTS//,/$'\n'}" | sed 's/^ *//;s/ *$//' | grep -qxF "$actor"; then
+              login="$actor"
+            fi
+          fi
+        fi
+        echo "login=$login" >> "$GITHUB_OUTPUT"
+        echo "sign-off: ${login:-none}"
+    - name: Find design approval (APPROVED review on the design PR)
+      id: design
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        APPROVERS: ${{ inputs.design-approvers }}
+        CONTRACT: ${{ inputs.contract }}
+      run: |
+        login=""
+        pr=$(sed -n 's/^design_approval:[[:space:]]*["'"'"']*#\{0,1\}\([0-9]\{1,\}\).*/\1/p' "$CONTRACT" 2>/dev/null | head -n1)
+        if [ -n "$pr" ]; then
+          for who in ${APPROVERS//,/ }; do
+            # the approver's latest review that is not a plain comment must be APPROVED
+            state=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$pr/reviews" \
+              --jq ".[] | select(.user.login == \"$who\" and .state != \"COMMENTED\") | .state" | tail -n1)
+            [ "$state" = "APPROVED" ] && { login="$who"; break; }
+          done
+        fi
+        echo "login=$login" >> "$GITHUB_OUTPUT"
+        echo "design approval on PR ${pr:-none}: ${login:-none}"
+    - name: Gate
+      shell: bash
+      env:
+        DESIGN_BY: ${{ steps.design.outputs.login }}
+        BASE: ${{ github.event.pull_request.base.sha }}
+        SIGNOFF: ${{ steps.signoff.outputs.login }}
+        JUNIT: ${{ inputs.junit }}
+      run: |
+        args=(--contract "${{ inputs.contract }}" --evidence "${{ inputs.evidence }}" --summary "$GITHUB_STEP_SUMMARY")
+        [ -n "$BASE" ] && args+=(--base "$BASE")
+        [ -n "$SIGNOFF" ] && args+=(--signoff "$SIGNOFF")
+        [ -n "$DESIGN_BY" ] && args+=(--design-approved-by "$DESIGN_BY")
+        read -ra globs <<< "$JUNIT"
+        uv run --quiet "$GITHUB_ACTION_PATH/../../skills/contract/scripts/evidence_gate.py" gate "${args[@]}" --junit "${globs[@]}"

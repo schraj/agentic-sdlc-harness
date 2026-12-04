@@ -1,0 +1,4 @@
+# Approved differences between the baseline and other targets (see the parity-e2e skill).
+# Each needs: match (story id or test title text), kind (legacy-bug | approved-change | legacy-only | new-only),
+# reason, and ref (requirements bug/question id or decision link).
+exceptions: []

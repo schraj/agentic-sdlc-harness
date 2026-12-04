@@ -18,8 +18,8 @@ Two things are specific to the run this text comes from and are kept as they wer
 shape the rest: the build is **one feature, end to end (account creation, sign-in, sign-out)**, and
 the stack is fixed by the operator. A whole-application run used the same stages with "Build" set to
 the whole of the in-scope code, part by part. "Astra" is the second reviewer's model (GPT-6.2 Astra,
-through the Codex CLI); the skills named under "How to work" are in
-[schraj/agentic-sdlc-skills](https://github.com/schraj/agentic-sdlc-skills). What changed from
+through the Codex CLI); the skills named under "How to work" are in [`../skills/`](../skills/) of
+this repository. What changed from
 version to version, and why, is in `CHANGELOG.md`.
 
 Nothing above or below the two marked blocks is shown to the agent.

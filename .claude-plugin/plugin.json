@@ -1,0 +1,9 @@
+{
+  "name": "agentic-sdlc",
+  "version": "0.1.0-dev",
+  "description": "Agentic SDLC for brownfield and legacy-modernization work: workspace, agent-owned knowledge base with provenance, requirements reconciliation, contracts and an evidence gate.",
+  "author": {
+    "name": "schraj"
+  },
+  "license": "Apache-2.0"
+}

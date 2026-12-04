@@ -6,3 +6,5 @@ operator/*.baseline
 *.tgz
 __pycache__/
 .DS_Store
+.pytest_cache/
+*.pyc

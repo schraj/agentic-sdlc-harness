@@ -43,10 +43,9 @@ carries on.
 | [`brief/CHANGELOG.md`](brief/CHANGELOG.md) | What changed in each version, and the evidence for it |
 | [`operator/`](operator/) | The operator's scripts: setup, launch, resume at gates, closing reviews |
 | [`review/`](review/) | How the closing reviews are organised |
-| [`tools/`](tools/) | `req-view.py`: generates the requirements page |
+| [`skills/`](skills/) | The agent skills the brief names, as used in the runs, with `actions/` and `tests/` |
+| [`tools/`](tools/) | `req-view.py` (the requirements page), `trace.py`, a GitHub App token helper |
 | [`results/`](results/) | [First results](results/results.md) and the [lessons](results/lessons.md) they support |
-
-The agent skills are in [schraj/agentic-sdlc-skills](https://github.com/schraj/agentic-sdlc-skills).
 
 ## Headline results
 

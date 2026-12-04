@@ -60,11 +60,17 @@ A run named `RUN` keeps its state in `operator/RUN/` (logs, session list, interv
 
 1. Copy `config.env.example` to `config.env` and fill it in.
 2. Put your filled-in copy of `../brief/brief.md` next to `build.sh` as `brief.md` (or name it with
-   `BRIEF=`), and the process skills from
-   [schraj/agentic-sdlc-skills](https://github.com/schraj/agentic-sdlc-skills) in
-   `seed/.claude/skills/`, with `tools/req-view.py` in `seed/.claude/tools/`. Optionally write one
-   line in `seed/SOURCE_COMMIT` saying where the skills came from; setup records it.
-3. `DRY=1 ./build.sh setup RUN`, then `./build.sh setup RUN`, then `./build.sh launch RUN`.
+   `BRIEF=`). Make the seed the agent starts from: copy this repository's `skills/`, `tools/`,
+   `actions/` and `.claude-plugin/` into `operator/seed/.claude/` (see `../skills/README.md`); setup
+   copies `seed/.claude/` into the agent's launch directory. Optionally write one line in
+   `seed/SOURCE_COMMIT` saying where the skills came from; setup records it.
+3. `DRY=1 ./build.sh setup RUN`, then `./build.sh setup RUN`.
+4. Before launch, on the run's application repository (setup creates it): create the Actions secret
+   `CI_DB_PASSWORD` if the build uses the Node workflow template (a throwaway password for the CI
+   database container; it must meet SQL Server's complexity rule and contain no `;`), and the
+   variable `DESIGN_APPROVERS` with your login, which the evidence gate reads for design approval.
+   Setup sets `AGENT_LOGINS` and `PARITY_RUNNER` itself.
+5. `./build.sh launch RUN`.
 
 ## What was changed for publication
 
@@ -87,7 +93,9 @@ A run named `RUN` keeps its state in `operator/RUN/` (logs, session list, interv
   writes the expected repository list into it and requires it to end with `ALL PASS`.
 - `check_init.py`: reads a probe session's output and fails if the session loaded account-level
   extras (connectors, synced skills or plugins).
-- The App token tool (`APP_TOKEN_TOOL`) and the arm user's `gh` wrapper (`ARM_GH_SHIM`).
+- The arm user's `gh` wrapper (`ARM_GH_SHIM`) as installed. The App token tool is now in the
+  repository (`../tools/gh_app_token.py`; point `APP_TOKEN_TOOL` at it), and its `shim` command
+  writes such a wrapper.
 - The scripts that control and reset the legacy VM (`VM_CTL`, `VM_RUN` and the three commands).
 
 ## Known limits
