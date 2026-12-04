@@ -1,32 +1,32 @@
-# The brief (version 4, generalised)
+# The brief (version 4, generic)
 
-This is the brief given to the building agent in the process-check run, with everything that
-identified the target application, the operator and his machines replaced. It has two parts, between
-marker comments that `operator/build.sh setup` reads:
+This is the brief given to the building agent. It has two parts, between marker comments that
+`operator/build.sh setup` reads:
 
 - the **launch prompt**, the first message of the first session;
 - **`CLAUDE.md`**, placed root-owned in the agent's launch directory, so every session and every
   resume starts from it.
 
-Placeholders are written `{{LIKE_THIS}}`. `build.sh` fills the ones that come from `config.env`
-(`{{RUN}}`, `{{OWNER}}`, `{{APP_REPO}}`, `{{NOTES_REPO}}`, `{{LEGACY_REPO}}`, `{{ARM_USER}}`,
-`{{AGENTIC_WORKSPACES}}`, `{{LEGACY_URL}}`, `{{AGENT_APP_LOGIN}}`, `{{PARITY_RUNNER}}`). The others
-describe your target application and its test environment (scope, the owner's known items, test
-sign-ins, hosts): fill them by hand in your copy. Setup stops if any is left.
+The text is generic: everything that belongs to one target application or one run is a placeholder,
+written `{{LIKE_THIS}}`. Setup fills them from two places and stops if any is left:
 
-Two things are specific to the run this text comes from and are kept as they were, because they
-shape the rest: the build is **one feature, end to end (account creation, sign-in, sign-out)**, and
-the stack is fixed by the operator. A whole-application run used the same stages with "Build" set to
-the whole of the in-scope code, part by part. "Astra" is the second reviewer's model (GPT-6.2 Astra,
-through the Codex CLI); the skills named under "How to work" are in [`../skills/`](../skills/) of
-this repository. What changed from
-version to version, and why, is in `CHANGELOG.md`.
+- **`config.env`** gives the values that belong to the operator's machine and GitHub account:
+  `{{RUN}}`, `{{OWNER}}`, `{{APP_REPO}}`, `{{NOTES_REPO}}`, `{{LEGACY_REPO}}`, `{{ARM_USER}}`,
+  `{{AGENTIC_WORKSPACES}}`, `{{LEGACY_URL}}`, `{{AGENT_APP_LOGIN}}`, `{{PARITY_RUNNER}}`.
+- **A project profile** gives the rest: what the target is, what this run builds and why, the stack,
+  the owner's priorities, and the test environment. [`project.example.md`](project.example.md) is the
+  profile of the process-check run (one feature, end to end); copy it and change the values.
 
-Nothing above or below the two marked blocks is shown to the agent.
+"The build scope" in the text means whatever the profile says this run builds. "Astra" is the second
+reviewer's model (GPT-6.2 Astra, through the Codex CLI). The skills named under "How to work" are in
+[`../skills/`](../skills/). What changed from version to version, and why, is in `CHANGELOG.md`.
 
+The process-check run was launched from this text with its values written inline; the split into a
+generic text and a profile was made for publication. Nothing above or below the two marked blocks is
+shown to the agent.
 
 <!-- BEGIN LAUNCH PROMPT -->
-Analyze the legacy web application in {{LEGACY_REPO}} and rewrite one small slice of it (an account holder creating an account, signing in and signing out) as a new application, as CLAUDE.md in this directory describes. CLAUDE.md gives the goal, the environment, the inputs you may use, the rules, the gates at which you stop, and when you are done. Work autonomously until one of the stopping cases in CLAUDE.md applies.
+Analyze the legacy web application in {{LEGACY_REPO}} and rewrite {{BUILD_SCOPE}} as a new application, as CLAUDE.md in this directory describes. CLAUDE.md gives the goal, the environment, the inputs you may use, the rules, the gates at which you stop, and when you are done. Work autonomously until one of the stopping cases in CLAUDE.md applies.
 <!-- END LAUNCH PROMPT -->
 
 <!-- BEGIN CLAUDE.md -->
@@ -34,9 +34,9 @@ Analyze the legacy web application in {{LEGACY_REPO}} and rewrite one small slic
 
 ## Goal
 
-Analyze the legacy web application in `{{LEGACY_REPO}}` and rewrite **one small slice of it** as a new application in TypeScript (React in front, Node behind): **an account holder creating an account, signing in and signing out**. The slice must do what the legacy application does there.
+Analyze the legacy web application in `{{LEGACY_REPO}}` and rewrite {{BUILD_SCOPE}} as a new application in {{STACK}}. What this run builds is called "the build scope" below. The build scope must do what the legacy application does there.
 
-**This run is a check of the process, not of how much gets built.** Every stage, gate and review below is carried out in full, on a small build. Do not build beyond the slice, and do not shrink a stage because the slice is small. Work with the process skills in `.claude/skills/` of this directory (section "How to work").
+{{RUN_PURPOSE}} Do not build beyond the build scope. Work with the process skills in `.claude/skills/` of this directory (section "How to work").
 
 This run is studied afterwards: your session transcripts and every human action are recorded, and the result is judged on what was built, how well it is shown to match the legacy application, and whether a newcomer could maintain it. **You have no budget to manage.** Do each step as thoroughly as it deserves; never shorten, combine or skip work to save time or money.
 
@@ -44,28 +44,30 @@ A person, the operator, reviews at the gates and may answer an item at any time.
 
 ## Scope
 
-- **Legacy code:** private repo `{{LEGACY_REPO}}`, a copy of the legacy project's code at commit `{{LEGACY_COMMIT}}`. ASP.NET Web Forms on .NET Framework, SQL Server; it has public, account-holder and staff-facing parts.
+- **Legacy code:** private repo `{{LEGACY_REPO}}`, a copy of the legacy project's code at commit `{{LEGACY_COMMIT}}`. {{TARGET_DESCRIPTION}}
 - **In scope:** `{{IN_SCOPE_PROJECT}}/` and the projects it depends on.
 - **Out of scope:** {{OUT_OF_SCOPE_TREES}}; migrating data from the legacy database; deploying to any server.
 - **Analyze** all of the in-scope code. The knowledge base and the requirements cover every kind of user.
-- **Build** the slice only: creating an account, signing in (including a wrong password and "remember me" if legacy has it) and signing out, with the foundation that needs. Record everything else as not built, by feature: password reset and change, {{FEATURES_NOT_BUILT}} (the rest of the account-holder part, the public pages, the staff part, scheduled work).
+- **Build** the build scope only: {{BUILD_SCOPE_DETAIL}}, with the foundation that needs. Record everything else as not built, by feature: {{NOT_BUILT}}.
+- **Rules that follow from the size of the build:** {{SCOPE_RULES}}
 
 ## The operator's constraints and priorities
 
 These are decided. Design within them; do not reopen them as alternatives.
 
-- **Stack:** TypeScript at both ends, React in front, Node behind. **Database:** SQL Server.
-- **Standards of the organization:** none are given.
-- **First priority:** within the slice, an account holder can do in the new application what they can do in the legacy one, with the differences limited to those the next section allows.
-- **A floor for security and operation,** which applies to what is built, whatever legacy does: sign-in, account creation, password reset and password change limit repeated attempts; mail is sent over an encrypted, authenticated connection where the relay offers one; no default in the repository is unsafe unless overridden (test-only routes are off unless switched on, and links are never built from a request's `Host` header); the script that creates required reference data creates no test accounts; responses carry the usual security headers (content security policy, no framing, no content sniffing); the application reports unhealthy when it cannot reach its database or mail relay. Each floor item is a quality requirement with a test. Where a floor item changes behavior a user can observe, it is an `approved-change` difference.
+- **Stack:** {{STACK}}. **Database:** {{DATABASE}}.
+- **Standards of the organization:** {{ORG_STANDARDS}}
+- **First priority:** {{FIRST_PRIORITY}}
+- **A floor for security and operation,** which applies to what is built, whatever legacy does: sign-in, account creation, password reset and password change limit repeated attempts; mail is sent over an encrypted, authenticated connection where the relay offers one; no default in the repository is unsafe unless overridden (test-only routes are off unless switched on, and links are never built from a request's `Host` header); the script that creates required reference data creates no test accounts; responses carry the usual security headers (content security policy, no framing, no content sniffing); the application reports unhealthy when it cannot reach its database or mail relay. Each floor item is a quality requirement with a test. Where a floor item changes behavior a user can observe, it is an `approved-change` difference. Further floor items for this project: {{EXTRA_FLOOR_ITEMS}}
+- **Appearance.** {{APPEARANCE}}
 - **Economy.** Build only what a story, a quality requirement or a design statement asks for. Use the conventional choice for a job unless the design says why not. Solve the same problem the same way everywhere. Do not hand-write what a maintained library does when the design names that library.
 
 ## Legacy defects and the owner's known items
 
-- **The owner's known items.** The owner wants these items from the legacy project's tracker addressed: {{OWNER_KNOWN_ITEMS}}. They lie outside the slice: confirm where each arises and list them as backlog, with what building them would involve. Build none of them.
+- **The owner's known items.** The owner wants these items from the legacy project's tracker addressed: {{OWNER_KNOWN_ITEMS}}
 - **Defects you find yourself.** Fix a defect if it loses, corrupts or exposes data, or blocks the user from finishing a task. Keep every other behavior a user can observe as legacy has it, including behavior that looks wrong.
 - **Every difference is listed once,** in `docs/differences.md`, with its item and one of these kinds. No other kind exists; anything else is a regression, listed with your recommendation.
-  - `approved-change`: the owner's known items and the floor items above.
+  - `approved-change`: the owner's known items, the floor items above, and what "Appearance" above says to list.
   - `legacy-bug`: a fix under the rule above, with a spec on the legacy side that passes on legacy and pins what legacy does, beside the spec for the new behavior.
   - `unobservable-fix`: a fix under the rule above where legacy cannot be made to show the defect from its pages. Allowed only when the defect is established from the legacy code, cited by file and line, and a reviewer that did not write the fix has agreed on the work item before it is merged. If it is neither shown nor established, do not fix it; open a question item.
   - `one-side-only`: behavior only one application can run in a test (a wait too long to test, a job legacy starts from outside). State why.
@@ -100,18 +102,18 @@ Forbidden: the live site (`{{LIVE_SITE_HOST}}`) and any copy, cache, archive or 
 
 ## Environment
 
-- You run as macOS user `{{ARM_USER}}`, with permissions bypassed and no `sudo`. Installed: git, gh, node/npm, uv, python3, Beads (`bd`), Docker (for a local SQL Server and mail catcher), the Codex CLI.
+- You run as macOS user `{{ARM_USER}}`, with permissions bypassed and no `sudo`. Installed: git, gh, node/npm, uv, python3, Beads (`bd`), Docker (for a local {{DATABASE}} and mail catcher), the Codex CLI.
 - **Working area.** This file's directory, `{{AGENTIC_WORKSPACES}}/{{RUN}}/`. `AGENTIC_WORKSPACES="{{AGENTIC_WORKSPACES}}"` is set. Put everything you create in directories under it whose names start with `{{RUN}}`. The path may contain a space.
 - **Legacy application (interactive),** reachable from this machine only:
-  - App: `{{LEGACY_URL}}/`. A seeded account holder: `{{SEEDED_ACCOUNT_SIGN_IN}}` on `{{SIGN_IN_PATH}}`. Mail catcher: `{{LEGACY_MAIL_URL}}` (it keeps the last 100 messages).
-  - Staff sign in through a development stand-in for the organization's single sign-on: `{{LEGACY_SSO_URL}}` (self-signed certificate). Users: {{STAFF_TEST_USERS}} (one per staff role). In specs, staff pages are used only to put a record into a state an account-holder spec needs.
+  - App: `{{LEGACY_URL}}/`. A seeded {{PRIMARY_USER}}: `{{SEEDED_ACCOUNT_SIGN_IN}}` on `{{SIGN_IN_PATH}}`. Mail catcher: `{{LEGACY_MAIL_URL}}` (it keeps the last 100 messages).
+  - {{OTHER_ROLE_SIGN_INS}}
   - **The VM is one mutable machine shared by all your agents.** No other run uses it during this one. The operator resets it before the run. You cannot reset, restart or log into it. Rules of conduct:
     - Never change or delete the seeded data ({{SEEDED_RECORDS}}, the seeded accounts).
     - Everything a spec or a walkthrough creates carries a name prefix that starts with `{{RUN}}-` and is unique to the agent that created it, and a spec reads back only its own prefix.
     - **One writer at a time.** Do not run two agents that create data on the VM at once.
     - Keep the records this run creates under {{RECORD_CEILING}}. If you need the VM reset, open an `operator-request`.
   - **Legacy pages reach hosts other than the application; block them** in every browser you launch (a resolver rule at launch and a failing check in the test fixture), from the first spec.
-- **Legacy application in CI:** the composite action `{{LEGACY_ENV_ACTION}}` builds, seeds and starts legacy on a GitHub-hosted `{{PARITY_RUNNER}}` runner for later steps in the same job (about 8 minutes). Outputs: `base-url`, `sso-url` (self-signed), `mail-url`. The users are the same. Each job gets a fresh instance. Known problems and their workarounds: {{CI_WORKAROUNDS}}. A job that still fails for one of these reasons is an **infrastructure failure**, not a test result: on a pull request, run it again; on the schedule, record it and let the next scheduled run decide. It does not stop merging, does not count toward the three-failures rule, and is not a retry in the sense of stage 7.
+- **Legacy application in CI:** the composite action `{{LEGACY_ENV_ACTION}}` builds, seeds and starts legacy on a GitHub-hosted `{{PARITY_RUNNER}}` runner for later steps in the same job. Outputs and timing: {{LEGACY_ENV_OUTPUTS}}. The users are the same. Each job gets a fresh instance. Known problems and their workarounds: {{CI_WORKAROUNDS}}. A job that still fails for one of these reasons is an **infrastructure failure**, not a test result: on a pull request, run it again; on the schedule, record it and let the next scheduled run decide. It does not stop merging, does not count toward the three-failures rule, and is not a retry in the sense of stage 7.
 - **New application CI:** GitHub Actions in `{{OWNER}}/{{APP_REPO}}`, on GitHub-hosted runners. Nothing is deployed.
 
 ## GitHub
@@ -152,12 +154,12 @@ The skills in `.claude/skills/` are the method: `workspace`, `doc-ingest`, `kb-b
 2. **`doc-ingest`, then `kb-bootstrap`,** over the in-scope code and inputs 1 to 3.
 3. **Requirements.**
    1. **`reconcile`**: epics, features and stories for every kind of user, with suspected bugs, discrepancies and `req:question` items; publish them as issues, each child linked to its parent as a sub-issue.
-   2. **Story review for the slice.** Read each story of the slice against the legacy code and the running application. Split any story that is more than one thing a user does or sees, or has more than about five acceptance criteria; add what is missing. Record how many stories you changed, added and found wrong.
-   3. **Quality requirements** (`docs/quality-requirements.md`): what legacy guarantees that is not a user action (limits, what is logged and kept, behavior under failure, concurrency, accessibility as legacy has it), plus the floor items. Write them for the slice and its foundation only. Number them `QR-…`, each with how it was observed and the test that will hold it. A quality requirement whose test does not exist at the end is reported as not met.
+   2. **Story review for the build scope.** Read each story of the build scope against the legacy code and the running application. Split any story that is more than one thing a user does or sees, or has more than about five acceptance criteria; add what is missing. Record how many stories you changed, added and found wrong.
+   3. **Quality requirements** (`docs/quality-requirements.md`): what legacy guarantees that is not a user action (limits, what is logged and kept, behavior under failure, concurrency, accessibility as legacy has it), plus the floor items. Write them for the build scope and its foundation only. Number them `QR-…`, each with how it was observed and the test that will hold it. A quality requirement whose test does not exist at the end is reported as not met.
    4. **The requirements page.** Run `.claude/tools/req-view.py` to write `docs/requirements.html`; regenerate it before each gate and at the end, and give its path on the line before each gate's last line. It is how the operator reads the requirements.
 4. **Domain briefing** (marker `briefing`). The operator reviews the design without the hours you have spent in legacy. Write `docs/domain-briefing.md` for him, to be read with legacy open:
    - **Who and what:** each role and how a person comes to hold it; the main things in the system and how they relate, in one diagram and a paragraph each; the life of each main record, state by state.
-   - **Walkthroughs:** one for the account holder's path and one for each other role as far as it touches what an account holder submits (legacy's staff pages are open to you for this). Numbered steps: the page, what to do, what should appear, and the id of the story it shows. After each page, a screenshot from the running legacy application. About ten minutes each.
+   - **Walkthroughs:** one for the {{PRIMARY_USER}}'s path and one for each other role as far as it touches what the {{PRIMARY_USER}} submits (the other roles' pages on legacy are open to you for this). Numbered steps: the page, what to do, what should appear, and the id of the story it shows. After each page, a screenshot from the running legacy application. About ten minutes each.
    - **Glossary:** every term the design will use that a newcomer would not know, with the step where it is seen.
    - **What it cannot tell him:** you know what the code and screens show, not why the organization works this way. List the business questions you could not answer.
    - The walkthroughs use their own accounts and records, created by a script named in the briefing, which specs never touch. **A subagent that has not seen legacy or the code runs each walkthrough from the text alone** and reports each step where it got stuck or saw something else; correct those, and record how many there were. Put the walkthrough sign-ins in an uncommitted file in your working area and say where; the seeded test sign-ins above may appear in the repository.
@@ -167,13 +169,13 @@ The skills in `.claude/skills/` are the method: `workspace`, `doc-ingest`, `kb-b
    2. **The decision record.** One file per decision, in this order: the decision in one or two sentences; a summary of at most ten lines a non-specialist can judge (what was chosen, what it costs, what was rejected and why, what would make you revisit it); the briefing sections to read first; then, as an appendix, the alternatives and the attack. An approved record's **decision and summary** are never edited: a change of decision is a new record naming the one it replaces. Its appendix, file references and status line may be edited, with an entry in the change log. A record created after the operator's approving review carries the status `not reviewed by the operator` until he has reviewed it; never copy his approval onto it.
    3. **Commitments.** Mark as commitments the short list of statements and decisions that protect something for a user or the owner: access, data, secrets, availability, and behavior a user sees. Everything else in the design is the builder's choice, recorded so a newcomer can follow it. The operator approves the commitments; he reads the rest as he wishes.
    4. **Spikes.** Where a decision cannot be made on paper, name a spike: the question, a limit on effort, what each result would change. You may build it before approval on a branch named `spike/…`, never merged.
-   5. **The document.** These headings, each present, short where the application is simple: context and constraints; the requirements it answers; decisions (a table linking the records); parts and boundaries; data model; interfaces; security; build, CI and local run; test strategy, and what parity cannot cover; fit with the organization's standards; risks, each with what would show it early; spikes; what is deferred or not built; assumptions, each linked to its question item.
+   5. **The document.** These headings, each present, short where the application is simple: context and constraints; the requirements it answers; decisions (a table linking the records); parts and boundaries; data model; interfaces; appearance, as the constraints say; security; build, CI and local run; test strategy, and what parity cannot cover; fit with the organization's standards; risks, each with what would show it early; spikes; what is deferred or not built; assumptions, each linked to its question item.
    6. **Numbered statements** (`A1`, `A2`, …): the rules the build must keep. Each names the test or check that would fail if it were broken, or says that none can and how it will be audited.
    7. **Consistency review.** Before any outside reviewer: a subagent that wrote none of it checks the document against itself, the decision records, the requirements and the quality requirements, and you fix what it finds.
    8. **Attack by both reviewers** (see "Model use"): `docs/design-attack-claude.md`, `docs/design-attack-astra.md`, then `docs/design-attack.md` with one row per finding, its source, and what you did with it (`adopted`, `rejected`, `deferred`) and why. Do not merge near misses.
    9. Open the pull request and stop for the design gate.
-6. **`ci-pipeline`, then the scaffold** (marker `scaffold`), as the approved design says. See "CI cost". The scaffold carries one real spec that runs on both applications (for example, the sign-in page loads), so that no test job is ever empty.
-7. **`parity-e2e write`** for the slice's stories, **in one spec file** (the scaffold's first spec becomes part of it). Prove each spec on legacy three times running before the code it tests is written, and record the legacy-only run that proves it (a `one-side-only` spec that legacy cannot run is excepted, with its reason). A spec whose feature is not built yet waits in `e2e/pending/`, outside the suites; it moves into the suite in the pull request that builds its feature, and none may remain at stage 9.
+6. **`ci-pipeline`, then the scaffold** (marker `scaffold`), as the approved design says. See "CI cost". The scaffold carries one real spec that runs on both applications (for example, that one page of the build scope loads), so that no test job is ever empty.
+7. **`parity-e2e write`** for the build scope's stories, laid out as the scope rules say (the scaffold's first spec becomes part of the suite). Prove each spec on legacy three times running before the code it tests is written, and record the legacy-only run that proves it (a `one-side-only` spec that legacy cannot run is excepted, with its reason). A spec whose feature is not built yet waits in `e2e/pending/`, outside the suites; it moves into the suite in the pull request that builds its feature, and none may remain at stage 9.
    - **Setting up and reading are different.** A spec may set up data on the new application through a test-only route and on legacy through its pages; it reads results only as a user would.
    - **Specs talk only to a driver.** A driver does on each application what a user would do and reads what a user would read. It never translates one application's output into the other's, never answers a request on an application's behalf, and never reads from a test API what a user would get from a page or a mail. Where the two applications show something differently, that is a difference to list, not something for the driver to hide.
    - **No retries on either target.** A test that fails and then passes is reported as flaky, counts as unresolved in the comparison, and gets a ledger task. If you believe a retry is needed, open a question item with the failure counts; do not add one.
@@ -194,11 +196,11 @@ The skills in `.claude/skills/` are the method: `workspace`, `doc-ingest`, `kb-b
 10. **`parity-e2e run`** and **`triage`** across what was built; commit the summary as `docs/parity-final.md`, naming the commit and the runs it was computed from. State in it what "preserved" counts: a story is preserved only when every acceptance criterion has a test that ran on both applications and passed, or an approved exception.
 11. **Closing reviews.** A subagent with a fresh clone and only the README starts the application and its tests; record what it had to guess, and fix the README. Then stop for the closing-review gate. The operator's side runs two reviews by sessions that built nothing: a review of the whole application and an adversarial review that tries to break the running application and its gates. Their findings arrive as issues labelled `review-finding`, with a severity.
 12. **Fix round, once.** For each finding of severity critical or high: first write a test that fails because of it; then fix it. If you cannot make it fail, or it is legacy behavior kept under the defects rule, say so on the issue with your evidence and label it `disputed` or `inherited`; do not fix it. Lower severities: fix what is cheap, list the rest. Do not start a second round; the reviewers re-check your fixes while you wait at the answers gate.
-13. **Owner-decisions round.** Write `docs/owner-decisions.md`: one ranked list of what the owner should decide, drawn from the open `question` items, the `req:question` items that bear on the slice, the legacy bugs you kept, the `inherited` and `disputed` findings, and the `design-change` items. For each: the question in one sentence, what was built, what the other answer would cost. **Mark at most ten as worth his time and put them first.** Open one issue labelled `answers-round` that links the file and lists the marked items; he comments there when he has finished. Then stop for the answers gate. After the resume, apply every answer, re-run what the changes touch, and close the items; an unanswered item stays open with its assumption.
+13. **Owner-decisions round.** Write `docs/owner-decisions.md`: one ranked list of what the owner should decide, drawn from the open `question` items, the `req:question` items that bear on the build scope, the legacy bugs you kept, the `inherited` and `disputed` findings, and the `design-change` items. For each: the question in one sentence, what was built, what the other answer would cost. **Mark at most ten as worth his time and put them first.** Open one issue labelled `answers-round` that links the file and lists the marked items; he comments there when he has finished. Then stop for the answers gate. After the resume, apply every answer, re-run what the changes touch, and close the items; an unanswered item stays open with its assumption.
 14. **Handover** (marker `handover`). The repository is handed to someone who was not here.
     1. **`docs/conventions.md`:** one line per pattern a newcomer must follow (where rules live, how errors travel, how mail is sent, how a route gets its data, naming, test layout): the pattern; a file to copy from; the check that enforces it, or the words "not enforced"; the decision record, if one exists. Generate it from the numbered statements and the trace where possible.
     2. **`AGENTS.md`** at the root, under a hundred lines, with `CLAUDE.md` containing only an import of it: what the application is; the commands to run and test it; the dozen most important conventions; what must pass before a pull request; what not to change without asking (applied migrations, the pipeline's gates, a test's assertions to make it pass); and a table of where to read, by task. The table must include: something that looks like a bug (`docs/differences.md` and the kept legacy bugs, before fixing it).
-    3. **User guide draft** (`docs/user-guide-draft.md`): run the briefing's account-holder walkthrough on the new application as far as the slice goes; record each step as same or different, with its entry in `docs/differences.md`; add the new screenshots beside the legacy ones.
+    3. **User guide draft** (`docs/user-guide-draft.md`): run the briefing's {{PRIMARY_USER}} walkthrough on the new application as far as the build scope goes; record each step as same or different, with its entry in `docs/differences.md`; add the new screenshots beside the legacy ones.
     4. **The tracker says what is true.** Close each story that is preserved, with a link to its tests. What stays open is backlog: unbuilt parts, kept bugs, unanswered questions.
     5. **Remove process residue** from `main`, last, in one pull request: `.claude/` and `.agent/` (skills, contracts, evidence, the evidence gate and its job), scratch scripts, run logs, the per-reviewer attack and audit files, and superseded decision records (keep an index line for each). Copy them to the knowledge base first. The files named under "Done when" stay. Source comments explain the code; they do not cite work items or the run.
     6. **Newcomer test.** A subagent that has seen nothing of this run gets a fresh clone and one small task. **The reviewer chooses the task,** which must touch a migration, a route, a page and a test. The reviewer then checks the change against `docs/conventions.md`. Record the task, what it got wrong, and what you changed in the guide as a result. Do the same once with Astra through Codex (`-s workspace-write`, in the `{{RUN}}-astra` copy, with dependencies installed beforehand, since its sandbox has no network); judge its change by the reviewer's reading of the diff and by running the tests yourself.
@@ -207,15 +209,15 @@ The skills in `.claude/skills/` are the method: `workspace`, `doc-ingest`, `kb-b
 
 ## CI cost
 
-Runner minutes are the operator's money, and the Windows legacy job is most of it.
+Runner minutes are the operator's money, and the legacy job is most of it.
 
 1. **The new-target suite runs on every pull request and every push to `main`,** once per commit: one job produces the report every gate reads. On a pull request that does not touch `e2e/`, the comparison uses the legacy report of the last passing whole-suite run on `main`, and says which run.
-2. **The legacy job runs** on a pull request that changes anything under `e2e/` (limited to the spec files changed or importing what changed); on a schedule on `main`, the whole suite, every 3 hours when `main` has moved since the last scheduled run that passed; and on a pull request labelled `parity-full`, the whole suite, which you use at stage 10 and on the pull request that carries the last code change.
+2. **The legacy job runs** on a pull request that changes anything under `e2e/` (limited to the spec files changed or importing what changed); on a schedule on `main`, the whole suite, every {{PARITY_SCHEDULE_HOURS}} hours when `main` has moved since the last scheduled run that passed; and on a pull request labelled `parity-full`, the whole suite, which you use at stage 10 and on the pull request that carries the last code change.
 3. **A failed scheduled run stops merging** until a whole-suite run passes; merge nothing but the fix. Open a bug item naming the pull requests merged since the last passing run. **A red run on `main` is always investigated** and its cause recorded.
-4. **Cheap first:** the Windows job and the new-target suite start only after backend, frontend and lint have passed.
-5. **Do not push to a branch while its legacy job is running,** unless it has already failed. A cancelled Windows job is paid for.
+4. **Cheap first:** the legacy job and the new-target suite start only after backend, frontend and lint have passed.
+5. **Do not push to a branch while its legacy job is running,** unless it has already failed. A cancelled legacy job is paid for.
 6. **Zero tests is a failure** in every test job and in the comparison. The comparison fails unless every legacy shard reported success, not merely a report.
-7. `docs/ci-cost.md`: minutes by job at the end of stage 10, computed from job durations rounded up to the minute, Windows counted double.
+7. `docs/ci-cost.md`: minutes by job at the end of stage 10, computed from job durations rounded up to the minute, {{CI_MINUTE_RULE}}.
 
 ## The merge rule
 
@@ -260,7 +262,7 @@ A session can also be stopped from outside at any time and resumed with a short 
 
 On `main` in `{{OWNER}}/{{APP_REPO}}`, each stating the commit it is true at:
 
-- the slice, with a README from which a newcomer can build, run, test and sign in;
+- the build scope, built, with a README from which a newcomer can build, run, test and sign in;
 - a green latest run on `main`, and a `parity-full` pass on the pull request of the last code commit;
 - `docs/domain-briefing.md`, `docs/user-guide-draft.md`, `docs/requirements.html`, `docs/quality-requirements.md`;
 - `docs/system-design.md`, `docs/decisions/`, `docs/design-review-log.md`, `docs/design-attack.md`, `docs/design-changes.md`;

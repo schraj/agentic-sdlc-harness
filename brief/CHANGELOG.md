@@ -39,6 +39,11 @@ was used to drop instructions that had not earned their place.
 
 Left out of version 4 on purpose: a second fix round, and a legacy instance per agent.
 
+**Made generic for publication (4 December 2026).** After the process-check run was launched, the
+brief was split into a generic text (`brief.md`) and a project profile (`project.example.md`). The
+run itself used the text with its values written inline. One value is new: `APPEARANCE`, from an
+owner decision after run 3 shipped with no stylesheet. It has not been used in a run.
+
 ## Version 3 (27 November 2026), used for run 3
 
 Run 3 continued run 2's repositories to build the whole application, part by part.

@@ -39,7 +39,7 @@ carries on.
 
 | Path | Contents |
 |---|---|
-| [`brief/brief.md`](brief/brief.md) | The brief given to the building agent, generalised. The core of the harness |
+| [`brief/`](brief/) | [The brief](brief/brief.md) given to the building agent, generic: the core of the harness. A [project profile](brief/project.example.md) supplies the target's and the run's specifics |
 | [`brief/CHANGELOG.md`](brief/CHANGELOG.md) | What changed in each version, and the evidence for it |
 | [`operator/`](operator/) | The operator's scripts: setup, launch, resume at gates, closing reviews |
 | [`review/`](review/) | How the closing reviews are organised |

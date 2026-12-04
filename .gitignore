@@ -2,6 +2,7 @@ config.env
 operator/config.env
 operator/*/
 operator/brief*.md
+operator/project*.md
 operator/*.baseline
 *.tgz
 __pycache__/

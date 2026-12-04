@@ -402,23 +402,24 @@ do_setup() {
   fi
 
   say "6. brief"
-  # Placeholders that config.env knows are filled here. The brief's other placeholders describe the
-  # target application (scope, known items, test sign-ins): fill those by hand in your copy of the
-  # brief. Any {{...}} still left stops setup below.
-  fill_brief() {
-    sed -e "s|{{RUN}}|$RUN|g" -e "s|{{OWNER}}|$OWNER|g" -e "s|{{APP_REPO}}|$APP_NAME|g" -e "s|{{NOTES_REPO}}|$NOTES_NAME|g" \
-        -e "s|{{LEGACY_REPO}}|$LEGACY_REPO|g" -e "s|{{ARM_USER}}|$ARM_USER|g" -e "s|{{AGENTIC_WORKSPACES}}|$AW|g" \
-        -e "s|{{LEGACY_URL}}|http://$VM_IP|g" -e "s|{{AGENT_APP_LOGIN}}|$AGENT_APP_LOGIN|g" -e "s|{{PARITY_RUNNER}}|$PARITY_RUNNER|g"
+  # The brief is generic. fill_brief.py takes one marked block of it and fills every {{NAME}}: from the
+  # values below (this machine and GitHub account, from config.env) and from the project profile, where
+  # each `## NAME` section is the value of {{NAME}}. It fails, naming them, if any placeholder is left.
+  local profile="$HERE/${PROJECT_PROFILE:-project.md}"
+  [ -f "$profile" ] || die "missing $profile (the project profile; start from brief/project.example.md)"
+  fill_brief() { # BLOCK
+    python3 -I "$HERE/fill_brief.py" "$HERE/$BRIEF_FILE" "$profile" "$1" \
+      RUN="$RUN" OWNER="$OWNER" APP_REPO="$APP_NAME" NOTES_REPO="$NOTES_NAME" LEGACY_REPO="$LEGACY_REPO" \
+      ARM_USER="$ARM_USER" AGENTIC_WORKSPACES="$AW" LEGACY_URL="http://$VM_IP" \
+      AGENT_APP_LOGIN="$AGENT_APP_LOGIN" PARITY_RUNNER="$PARITY_RUNNER"
   }
-  sed -n '/^<!-- BEGIN CLAUDE.md -->$/,/^<!-- END CLAUDE.md -->$/p' "$HERE/$BRIEF_FILE" | sed '1d;$d' \
-    | fill_brief > "$OPS/CLAUDE.md"
-  [ -s "$OPS/CLAUDE.md" ] || die "$BRIEF_FILE has no BEGIN/END CLAUDE.md block"
+  fill_brief "CLAUDE.md" > "$OPS/CLAUDE.md" || die "could not fill the CLAUDE.md block of $BRIEF_FILE from $profile"
+  [ -s "$OPS/CLAUDE.md" ] || die "$BRIEF_FILE has an empty CLAUDE.md block"
   if grep -n '{{' "$OPS/CLAUDE.md"; then die "unfilled placeholder in the brief"; fi
-  sed -n '/^<!-- BEGIN LAUNCH PROMPT -->$/,/^<!-- END LAUNCH PROMPT -->$/p' "$HERE/$BRIEF_FILE" | sed '1d;$d' \
-    | fill_brief > "$OPS/launch-prompt.txt"
-  [ -s "$OPS/launch-prompt.txt" ] || die "$BRIEF_FILE has no launch prompt block"
+  fill_brief "LAUNCH PROMPT" > "$OPS/launch-prompt.txt" || die "could not fill the launch prompt of $BRIEF_FILE from $profile"
+  [ -s "$OPS/launch-prompt.txt" ] || die "$BRIEF_FILE has an empty launch prompt block"
   if grep -n '{{' "$OPS/launch-prompt.txt"; then die "unfilled placeholder in the launch prompt"; fi
-  echo "   $(wc -l < "$OPS/CLAUDE.md" | tr -d ' ') lines"
+  echo "   $(wc -l < "$OPS/CLAUDE.md" | tr -d ' ') lines, filled from $(basename "$profile")"
 
   say "7. arm user (sudo)"
   if [ -n "$DRY" ]; then

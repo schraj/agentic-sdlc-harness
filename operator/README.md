@@ -52,6 +52,7 @@ continue past the design gate only on an approval that is newer than the last ch
 | `launch-build.sh` | Starts one headless session as the arm user. Installed root-owned in the arm user's home by `setup` |
 | `closing-review.sh` | The closing reviews at the closing-review gate (see `../review/README.md`). The reviewers' rubric and prompts are not included |
 | `after-close.sh` | Two repairs after a close: put a closed run's session back so the agent can still be asked a question, and archive its workspaces |
+| `fill_brief.py` | Fills one marked block of the brief from the project profile and the values `build.sh` passes it. Standard library only |
 | `config.env.example` | Every machine- and target-specific value the scripts read, with a comment each |
 
 A run named `RUN` keeps its state in `operator/RUN/` (logs, session list, interventions, exports).
@@ -59,8 +60,11 @@ A run named `RUN` keeps its state in `operator/RUN/` (logs, session list, interv
 ## To use them
 
 1. Copy `config.env.example` to `config.env` and fill it in.
-2. Put your filled-in copy of `../brief/brief.md` next to `build.sh` as `brief.md` (or name it with
-   `BRIEF=`). Make the seed the agent starts from: copy this repository's `skills/`, `tools/`,
+2. Copy `../brief/brief.md` next to `build.sh` as `brief.md` (or name it with `BRIEF=`), and
+   `../brief/project.example.md` as `project.md` (or name it with `PROJECT_PROFILE` in
+   `config.env`). Change the profile's values to your target application and your run; the brief
+   itself stays as it is. Setup fills the brief from the profile and `config.env`, and stops if any
+   placeholder is left. Make the seed the agent starts from: copy this repository's `skills/`, `tools/`,
    `actions/` and `.claude-plugin/` into `operator/seed/.claude/` (see `../skills/README.md`); setup
    copies `seed/.claude/` into the agent's launch directory. Optionally write one line in
    `seed/SOURCE_COMMIT` saying where the skills came from; setup records it.
@@ -75,6 +79,10 @@ A run named `RUN` keeps its state in `operator/RUN/` (logs, session list, interv
 ## What was changed for publication
 
 - Names, paths, addresses, the GitHub App's login and the models moved into `config.env`.
+- **The brief is filled from a project profile.** In the working setup the brief had its values
+  written inline and `setup` substituted a few names with `sed`. For publication the brief was made
+  generic, and `setup` now calls `fill_brief.py`. That helper was run standalone on the published
+  brief and example profile; `setup` has not been run with it.
 - **The legacy VM block** in `setup` (step 5) drove one cloud VM through one remote-command tool and
   queried the legacy database by name. Its shape is kept (check the caller's address, start the VM,
   switch off its nightly shutdown, reset it, check that the application answers, that a legacy health
