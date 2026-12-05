@@ -97,3 +97,55 @@ def test_install_alone_names_the_missing_skills(tmp_path):
                        capture_output=True, text=True)
     assert r.returncode != 0 and "contract, parity-e2e" in r.stderr
     assert not (tmp_path / "app/.github").exists() and not (tmp_path / "app/.agentic").exists()
+
+
+NODE_ARGS = ["--backend", "node", "--backend-dir", "apps/api", "--frontend-dir", "apps/web", "--frontend-dist", "apps/web/dist"]
+CI_SCRIPTS = ("e2e-plan.mjs", "select-pr-specs.mjs", "run-history.mjs", "red-main-issue.mjs", "red-main-report.mjs",
+              "time-budget.mjs", "find-culprit.sh")
+
+
+def test_install_copies_the_pipeline_scripts_keeps_edited_ones_and_force_replaces_them(tmp_path):
+    make_app(tmp_path)
+    run(tmp_path, "install", *ARGS)
+    for f in CI_SCRIPTS:
+        assert (tmp_path / "ci" / f).is_file(), f
+    assert (tmp_path / "ci/find-culprit.sh").stat().st_mode & 0o111
+    (tmp_path / "ci/e2e-plan.mjs").write_text("// mine\n")
+    run(tmp_path, "install", *ARGS)
+    assert (tmp_path / "ci/e2e-plan.mjs").read_text() == "// mine\n"
+    run(tmp_path, "install", *ARGS, "--force")
+    assert "E2E_TIERS" in (tmp_path / "ci/e2e-plan.mjs").read_text()
+
+
+def test_both_variants_carry_the_two_modes_the_alarm_and_the_one_e2e_check(tmp_path):
+    for variant, args in (("dotnet", ARGS), ("node", NODE_ARGS)):
+        repo = tmp_path / variant
+        if variant == "dotnet":
+            make_app(repo)
+        else:
+            for d in ("apps/api", "apps/web"):
+                (repo / d).mkdir(parents=True)
+        assert run(repo, "install", *args).returncode == 0
+        wf = (repo / ".github/workflows/ci.yml").read_text()
+        assert "__" not in wf.replace("__PROCESS", ""), variant
+        assert "E2E_TIERS: ${{ vars.E2E_TIERS }}" in wf and "node ci/e2e-plan.mjs --gate" in wf
+        assert "fromJSON(needs.e2e-plan.outputs.shards)" in wf and "--shard ${{ matrix.shard }}/${{ strategy.job-total }}" in wf
+        assert "node ci/red-main-issue.mjs check" in wf and "node ci/red-main-issue.mjs alarm" in wf
+        assert "issues: write          # the item itself; this job only" in wf
+        # the E2E jobs need only the plan: they do not wait for the unit jobs
+        for j in ("e2e-smoke", "e2e-full"):
+            assert f"  {j}:\n    needs: [e2e-plan]\n" in wf, (variant, j)
+        # runs on main are never cancelled or queued behind each other
+        assert "cancel-in-progress: ${{ github.event_name == 'pull_request' }}" in wf and "github.run_id" in wf
+        # every step that starts an environment has a time limit and is named as infrastructure
+        assert wf.count('name: "infra: start the app"\n        timeout-minutes: 10') == 2, variant
+        if shutil.which("actionlint"):
+            r = subprocess.run(["actionlint", ".github/workflows/ci.yml"], cwd=repo, capture_output=True, text=True)
+            assert r.returncode == 0, (variant, r.stdout)
+
+
+def test_check_flags_a_pipeline_script_the_workflow_runs_that_is_missing(tmp_path):
+    make_app(tmp_path)
+    run(tmp_path, "install", *ARGS)
+    (tmp_path / "ci/select-pr-specs.mjs").unlink()
+    assert "ci.yml runs ci/select-pr-specs.mjs, which does not exist" in run(tmp_path, "check").stdout

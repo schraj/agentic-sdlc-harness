@@ -9,6 +9,7 @@ e2e/
   drivers/
     driver.ts               the Driver interface: login per role + domain actions
     legacy.ts, new.ts       one implementation per target
+    settle.ts               the one wait after an action: for the page, not the clock
   specs/**/*.spec.ts        target-neutral specs, one describe per story
   pending/**/*.spec.ts      proven on the baseline, story not built on the new system yet
   parity-exceptions.yaml    approved differences
@@ -21,6 +22,8 @@ playwright.config.ts        one Playwright project per target
 - **Assert outcomes the user can observe**: what's listed, the message shown, the value stored as it later reads back, who received an email. Assert exact messages and values only when the requirement fixes them; otherwise assert the meaning (the item is gone, an error is shown).
 - **Use only the driver** to act and read. A spec never touches a selector, URL or framework detail. If a spec needs something the driver lacks, add a domain action to `driver.ts` and implement it in every driver.
 - **Independent and repeatable**: each test creates the data it needs with unique names (`uniq('Item')`), or relies only on the seed that every target's reset restores. No test depends on another test's leftovers or on run order.
+- **A test creates what it asserts on.** Never assert on the whole of a shared list (it grows with every run); find the rows the test made. **Nothing global to the application** (a test clock, a shared cache, a fake directory, a list of fixed length any test can change): give each test its own, or mark the file `test.describe.configure({ mode: 'serial' })` the day it is written, with the reason. These keep the suite splittable across shards and workers (the `ci-pipeline` skill).
+- **Tag the smoke set as you write**: append ` @smoke` to the title of the tests that sign in each kind of user and do one read and one write per area. The title changes on every target alike, so parity pairs them as before.
 - **Data the seed lacks comes from setup actions**, not from skipping the rule. When a rule needs data the seed doesn't have (combinations the seed doesn't cover, a record in an unusual state), the spec creates it with the driver's `given…` actions before acting. Don't leave a rule untested on the baseline because the seed can't show it.
 - **Same spec, same expectation, every target.** Never branch on the target inside a spec. A behavior that exists on one target only is tagged in its title (`@legacy-only` or `@new-only`) and listed in the exceptions file.
 
@@ -33,7 +36,8 @@ playwright.config.ts        one Playwright project per target
 - **Setup actions (`given…`)** create preconditions by the target's most direct supported means, in order of preference: a script against the target's data store run through the same tooling as `reset`, a test-only seeding endpoint (new system only, disabled outside test environments), an API, and last an admin screen. They are never the behavior the spec tests, and when they go through another story's UI they must not rely on what that story's specs assert. A setup action that can't complete throws an error starting `setup:`, so triage reads the result as **broken**, not as a regression.
 - `loginAs(role)` signs in as one of the requirements' roles with the target's test accounts; credentials come from `targets.json` or environment variables, never from specs.
 - Prefer accessible locators (`getByRole`, `getByLabel`, visible text) over CSS and generated ids; legacy UIs often need CSS, and that's what drivers are for.
-- Wait for the outcome, not for time, and always with a bound: poll the condition or `locator.waitFor({ timeout })`, never a fixed sleep. A driver wait that runs into the test timeout hides what actually happened; return and let the spec's assertion report it.
+- Wait for the outcome, not for time, and always with a bound: poll the condition or `locator.waitFor({ timeout })`, never a fixed sleep. A driver wait that runs into the test timeout hides what actually happened; return and let the spec's assertion report it. After an action, wait for the page with the one shared helper (`drivers/settle.ts`), never a fixed quiet period copied into each driver.
+- **Read a page in one call**: one `evaluate` or `allInnerTexts()` that returns the rows, never one browser round trip per row or cell.
 
 ## `targets.json`
 

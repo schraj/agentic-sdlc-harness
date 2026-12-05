@@ -14,5 +14,9 @@ export const test = base.extend<{ driver: Driver }>({
 export { expect };
 
 let n = 0;
-/** A name no other test or run uses, for data a test creates. */
-export const uniq = (prefix: string) => `${prefix}-${Date.now().toString(36)}${(n++).toString(36)}`;
+/**
+ * A name no other test, worker, shard or run uses, for data a test creates. The random part matters: the time and a
+ * counter alone repeat across workers and shards started in the same millisecond.
+ */
+export const uniq = (prefix: string) =>
+  `${prefix}-${Date.now().toString(36)}${(n++).toString(36)}${Math.random().toString(36).slice(2, 7)}`;

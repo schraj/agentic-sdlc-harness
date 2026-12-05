@@ -5,6 +5,22 @@ kind of observation that drove a change: a post-run check, a post-run review, an
 against what the agent did, the agent's own feedback, or the operator's experience at a gate.
 Versions 1 to 3 are not published; `brief.md` is version 4.
 
+## CI tiers and a pipeline fast from the first commit (4 December 2026), not yet used in a run
+
+Added to version 4 after run 4's first figures and a speed-up of a finished whole-application suite. The text is
+in `brief.md` ("CI tiers", "CI cost", stages 6, 9 and 14) and in the `ci-pipeline` skill and its templates.
+
+| Change | Evidence |
+|---|---|
+| Sixteen rules for a fast pipeline, built in at the scaffold: start scripts that take a port and a database name, tests that create what they assert on, drivers that read a page in one call and wait for the page with one shared helper, a time budget per test and file, a smoke set tagged as specs are written, one suite run per event, fewer and fuller jobs, a time limit on every environment start, the queue rules, measuring on a fresh database, nothing global to the application in a test, random test data, E2E jobs that do not wait for unit jobs, runs on `main` never cancelled, waiting measured apart from working | Run 3's finished suite took 22 to 25 minutes on every commit on one worker; a fixed wait copied into each driver was most of the test time, and removing it nearly halved the suite with no assertion changed; one driver read a page row by row; the new-target suite ran twice on every push to `main`; in run 4 a hung legacy start held a branch's queue for an hour and two runs were cancelled by the queue; jobs were billed about twice their working time |
+| Two tiers, behind one switch (`E2E_TIERS`): on in a build run from the scaffold, off at handover. On: a pull request runs the smoke set, the tests its contract cites and the specs it changes; the whole suite runs on `main` | Operator's decision: the whole suite on every pull request becomes the slowdown as a build grows; a team new to the harness should start without the tiers |
+| When `main` is red: stop merging, find the commit by bisection running only the failing tests, revert by default, reopen the work item with the failing test in its contract. The pipeline opens and closes the `BROKEN: main is red` item, assigns it, and fails every pull request but the fix while it is open | Operator's decision, accepting that a regression outside the work item's tests is found after the merge. Run 3: the merge gate held in practice but CI did not enforce it |
+| One required E2E check (`e2e`) in both modes | A skipped matrix job reports under its bare name, so requiring the shards would block every pull request with the tiers on |
+| Red spells, commits per search, queue and run minutes, and the agent's minutes waiting on CI are reported at each part close | Operator's decision; nothing in run 3 measured waiting apart from working |
+
+Not done: the whole suite after every N merges instead of after each one. The same search finds the culprit inside a
+batch.
+
 ## Version 4 (3 December 2026), used for run 4
 
 Written after run 3, the first run that built the whole application. The original was 5,794 words against

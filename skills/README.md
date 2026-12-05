@@ -21,7 +21,7 @@ scrub they were exercised only by the tests below.
 | `reconcile` | Knowledge base, code and documents into Epic/Feature/Story requirements with discrepancies, business questions (each with the assumption the build proceeds on) and suspected bugs. Validates, renders, and publishes to GitHub Issues. |
 | `contract` | A risk-tiered contract (the Definition of Done) per work item, an evidence manifest that proves each criterion, and a gate that checks both, locally and in CI. In a design-gated build the contract names the design statements it enforces. |
 | `parity-e2e` | Requirements into Playwright specs with one driver per system. Runs the same suite against the legacy and the new system and classifies every difference against approved exceptions. Specs for stories not built yet wait in `e2e/pending/`. |
-| `ci-pipeline` | A GitHub Actions pipeline, for a .NET or a Node back end with a JavaScript front end: build, unit tests, E2E, the evidence gate on pull requests, and a parity job against the legacy system. |
+| `ci-pipeline` | A GitHub Actions pipeline, for a .NET or a Node back end with a JavaScript front end: build, unit tests, a sharded E2E suite built to be fast from the first commit, an optional two-tier mode (`E2E_TIERS`) with a red-main alarm and merge block, the evidence gate on pull requests, and a parity job against the legacy system. Added after run 4's first figures; not yet used in a run. |
 
 Order of use, as in the brief: `workspace`, `doc-ingest`, `kb-bootstrap`, `reconcile`, then
 `ci-pipeline`, `parity-e2e`, and per work item `contract`.
@@ -62,13 +62,15 @@ tests also run in place.
 
 ## Tests
 
-`../tests/` holds the tests of the earlier published version, unchanged.
+`../tests/` holds the tests of the earlier published version, unchanged, and the tests of `ci-pipeline`'s two-tier
+and fast-pipeline additions (`test_ci_scripts.py`, and new cases in `test_ci_setup.py`). The script tests need `node`
+on the path (they are skipped without it).
 
 ```bash
 uv run --with pytest --with pyyaml python -m pytest -q tests     # from the repository root
 ```
 
-Result on this version: **52 pass, 5 fail.** The five fail because the building agents changed the
+Result on this version: **78 pass, 5 fail.** The five fail because the building agents changed the
 skills during the runs and did not update these tests; the tests were not edited to make them pass.
 
 | Failing test | What changed in the skill |

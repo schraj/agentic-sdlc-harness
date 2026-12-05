@@ -17,7 +17,8 @@ new, written after run 3, and has not been used in a run.
 **A whole-application run** would change four values: `BUILD_SCOPE` and `BUILD_SCOPE_DETAIL` (the
 whole of the in-scope code, in named parts and their order), `RUN_PURPOSE` (to build it, not to
 check the process), `SCOPE_RULES` (for example one spec file per feature, and a longer interval in
-`PARITY_SCHEDULE_HOURS`) and `NOT_BUILT` (what is left out, if anything). Brief v4 has not been run
+`PARITY_SCHEDULE_HOURS`) and `NOT_BUILT` (what is left out, if anything). The CI tiers switch
+(`E2E_TIERS`) is not a profile value: the brief turns it on in every build run and off at handover. Brief v4 has not been run
 with a whole-application profile: run 3 built the whole application on brief v3.
 
 ---

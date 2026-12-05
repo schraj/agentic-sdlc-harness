@@ -1,6 +1,6 @@
 ---
 name: ci-pipeline
-description: Install and wire the CI/CD pipeline (GitHub Actions) into a .NET + JavaScript-frontend application repository - build, unit tests, E2E, the evidence gate on PRs, the parity job against the legacy system, and a gated deploy - with the process tools vendored and pinned. Use when a new application repository is created, or to upgrade the vendored tools.
+description: Install and wire the CI/CD pipeline (GitHub Actions) into a .NET + JavaScript-frontend application repository - build, unit tests, a sharded E2E suite that is fast from the first commit, an optional two-tier mode with a red-main alarm, the evidence gate on PRs, the parity job against the legacy system, and a gated deploy - with the process tools vendored and pinned. Use when a new application repository is created, or to upgrade the vendored tools.
 argument-hint: "install | check | upgrade"
 allowed-tools: Bash(python3 ${CLAUDE_SKILL_DIR}/scripts/ci_setup.py *)
 ---
@@ -13,56 +13,96 @@ One workflow, `.github/workflows/ci.yml`:
 |---|---|---|
 | backend | always | restore, build, test (JUnit), publish |
 | frontend | always | install, build, unit tests (JUnit) |
-| e2e | after both | starts the built app (`ci/start-app.sh`), runs the Playwright suite's `new` project (JUnit) |
+| e2e-plan | always | `ci/e2e-plan.mjs`: which E2E and legacy jobs this run starts (see "Two tiers") |
+| e2e-full (1…N) | tiers off: always; on: main, nightly, manual, labelled PRs | the whole `new` suite once, in `E2E_SHARDS` shards, each building and starting its own app and data |
+| e2e-smoke | tiers on, PRs | the smoke set, the tests the work item's contract cites, the spec files the PR changes |
+| e2e | PRs | the one E2E check to require: the planned E2E jobs passed; tiers on: main is not red |
+| main-red | tiers on, main | opens, updates or closes the `BROKEN: main is red` item |
 | evidence-gate | PRs | the `contract` skill's gate over every JUnit report from this run |
-| parity | label `parity`, nightly, manual | legacy up (`ci/legacy-up.sh`), new app up, `parity.py run`; summary on the run page |
+| parity-legacy, parity | schedule, manual, label `parity`/`parity-full`, a PR that changes the suite | legacy up (`ci/legacy-up.sh` or the composite action), the legacy suite in shards; `parity` compares it with `e2e-full`'s reports |
 | deploy | push to main, `DEPLOY_ENABLED` = true | `ci/deploy.sh` behind the `production` environment's reviewers |
 
-The gate and parity tools are **vendored** into `.agentic/` with the process version (`.agentic/VERSION`): CI never needs access to the plugin repository, and a run is reproducible from the commit alone.
+The gate and parity tools are **vendored** into `.agentic/` with the process version (`.agentic/VERSION`): CI never needs access to the plugin repository, and a run is reproducible from the commit alone. The pipeline scripts are copied into `ci/` and belong to the repository: edit them there.
 
 Tool: `python3 ${CLAUDE_SKILL_DIR}/scripts/ci_setup.py` (`-h` for options).
 
+## Fast from the first commit
+
+Speed is built in at the scaffold, not retrofitted onto a finished suite. These hold in both modes; they are what makes the whole suite on every pull request affordable.
+
+1. **Splittable start.** `ci/start-app.sh` takes a port and a database name (`APP_PORT`, `DB_NAME`) and records what it starts (`APP_PIDFILE`), so copies run side by side: shards, a local run beside a dev server, the culprit search. The suite then splits across jobs with nothing shared and nothing about the specs to prove.
+2. **A test creates what it asserts on.** No assertion on the whole of a shared list, no reliance on rows another test left behind.
+3. **Drivers read a page in one call,** never one browser round trip per row or cell.
+4. **Drivers wait for the page, not the clock:** no fixed quiet period after each action; one shared helper (`e2e/drivers/settle.ts`), not a copy per driver.
+5. **A time budget per test and per file** (`E2E_TEST_BUDGET_S`, `E2E_FILE_BUDGET_S`), reported on every run by `ci/time-budget.mjs`. Over budget is a ledger task, not something to live with.
+6. **Tag the smoke set as specs are written** (` @smoke` at the end of the title): sign-in for each kind of user, one read and one write per area. Not afterwards.
+7. **A suite runs once per event.** No two jobs run the same specs; parity reads `e2e-full`'s reports instead of running the new suite again.
+8. **Fewer, fuller jobs.** Each job is billed rounded up to a minute and pays its own set-up; add a shard when a shard runs long, not before.
+9. **A time limit on every step that starts an environment** (`timeout-minutes`, step named `infra: …`). Its failure is reported as infrastructure, not as a test result, and opens no red-main item.
+10. **Know the queue rules.** A concurrency group holds one pending run; a third arrival cancels it. So pull requests share a group (a new commit cancels the older run) and every other run has a group of its own.
+11. **Measure before fixing,** per-test times on a fresh database. A long-used database misleads.
+12. **Nothing global to the application in a test** (a test clock, a shared cache, a fake directory, a fixed-length list any test can change). Give each test its own, or mark the file serial the day it is written.
+13. **Generated test data carries a random part** (`uniq()`), not only the time and a counter.
+14. **E2E jobs do not wait for the unit jobs:** they build what they run and start beside backend and frontend. The legacy job still waits (it is the expensive one).
+15. **Runs on main are never cancelled,** so the run history is complete: the culprit search and the red-main figures read it.
+16. **Waiting apart from working:** `ci/red-main-report.mjs` gives queue and run minutes per run; report the agent's own minutes waiting on CI per work item beside them.
+
+## Two tiers (`E2E_TIERS`)
+
+One switch: the repository variable `E2E_TIERS`. Exactly `on` is on; anything else, or no variable, is off. `gh variable set E2E_TIERS --body on`; `gh variable delete E2E_TIERS`.
+
+- **In a harness build run, turn it on at the scaffold stage.** A repository handed to a team has it **off**; the handover notes say how to turn it on and when it pays: when pull requests wait for E2E more than for review.
+- **Off:** every pull request and every push to main runs the whole suite once, split across `e2e-full` shards that each have their own database and application.
+- **On:** a pull request runs `e2e-smoke`: the smoke set, plus the tests the contract cites (`.agent/evidence.yaml` `test:` entries in the suite; the `stories:` and `design:` ids of `.agent/contract.yaml`, which test titles carry), plus the spec files it adds or changes, plus whatever an `e2e:` line of its description names (spec paths, folders or ids; a repository without contracts uses this). Nothing is guessed from changed source files. The whole suite runs on main, nightly and by hand, and on a pull request labelled `e2e-full`, `parity` or `parity-full` (instead of the smoke tier).
+- **Red main (on):** when the whole suite fails on main, `main-red` opens one item `BROKEN: main is red at <sha>`, or updates the open one: the failing tests, the last green commit from the run history, the commits since with their pull requests, and the `ci/find-culprit.sh` command. It is assigned to the author of the newest merged pull request in that range. The next whole-suite pass on main, at a commit that contains the red one, closes it with a comment naming the run. The job alone may write issues (`issues: write`; `actions: read`, `pull-requests: read`, `contents: read`).
+- **Merging while red is blocked, not only forbidden:** while an item is open, the `e2e` check fails on every pull request except one labelled `fixes-main`. The check reads the state when it runs: after main is green, push or relabel to run it again.
+
+**Required checks differ by mode, so require one that does not.** Off, the E2E jobs that must pass are `e2e-full (1)` … `(N)`; on, `e2e-smoke` and the red-main check. Branch protection cannot follow a variable, and a skipped matrix job reports once under its bare name (`e2e-full`), never as `e2e-full (1)`: requiring the shards would block every pull request with tiers on. So the `e2e` job checks the right ones for the mode, and branch protection requires `backend`, `frontend`, `e2e`, `evidence-gate` in both. Turning the switch never needs a settings change.
+
+**When main is red:** stop merging; `ci/find-culprit.sh LAST_GREEN HEAD -- <failing spec files> --grep '<titles>'` in a clone of its own bisects the range running only the failing tests, a fresh database per step; revert the commit it names unless the fix is small and obvious; reopen its work item with the failing test added to its contract. With tiers off there is no item: read the same from the failed run.
+
 ## `install`
 
-1. `ci_setup.py install --backend-solution <sln> --backend-project <api csproj> --frontend-dir <dir> --frontend-dist <build output dir> [--pm npm|bun] [--e2e-dir <dir>] [--requirements <requirements.json>]`. Paths are relative to the repository root. It never overwrites an existing workflow or hook without `--force`.
+1. `ci_setup.py install --backend-solution <sln> --backend-project <api csproj> --frontend-dir <dir> --frontend-dist <build output dir> [--pm npm|bun] [--e2e-dir <dir>] [--requirements <requirements.json>]`. Paths are relative to the repository root. It never overwrites an existing workflow, hook or `ci/` script without `--force` (hooks never).
 2. **JUnit everywhere** (the gate and parity read JUnit, nothing else):
    - .NET: add `JunitXml.TestLogger` to every test project (`dotnet add <test csproj> package JunitXml.TestLogger`; with central package management it lands in `Directory.Packages.props`). Commit updated lock files.
    - Frontend: a `test:ci` script that runs the unit tests once and writes JUnit to `$JUNIT_OUTPUT` (Vitest: `vitest run --reporter=default --reporter=junit --outputFile.junit="$JUNIT_OUTPUT"`; Angular's unit-test builder: `ng test --watch=false --reporters=default --reporters=junit --output-file="$JUNIT_OUTPUT"`; Karma/Jest: their JUnit reporters). Quote the variable: checkouts and workspaces can have spaces in their paths, and `check` rejects it unquoted.
-   - E2E: the `parity-e2e` suite in `--e2e-dir`, with `new` and (for parity) `legacy` targets in `e2e/targets.json`. `--e2e-dir` is the Playwright project root, the directory that holds `package.json`, `playwright.config.ts` and `e2e/`; it is not the `e2e/` folder itself (pointing it there nests `e2e/e2e/`). The default `.` means the suite lives at the repository root.
+   - E2E: the `parity-e2e` suite in `--e2e-dir`, with `new` and (for parity) `legacy` targets in `e2e/targets.json`; the `new` target reads its address from `NEW_BASE_URL`. `--e2e-dir` is the Playwright project root, the directory that holds `package.json`, `playwright.config.ts` and `e2e/`; it is not the `e2e/` folder itself (pointing it there nests `e2e/e2e/`). The default `.` means the suite lives at the repository root.
 3. **Hooks** in `ci/` (stubs fail on purpose until filled):
-   - `start-app.sh`: start `out/backend` and `out/frontend` in the background on the URLs of the `new` target, wait until both answer, seed test data.
+   - `start-app.sh`: start `out/backend` and `out/frontend` in the background on the URLs of the `new` target, wait until both answer, seed test data. Honour `APP_PORT`, `DB_NAME` (a fresh database) and `APP_PIDFILE` (append every process id started) from the first commit.
    - `legacy-up.sh`: bring the legacy system up on the runner and seed it, or check that a reachable long-running instance answers. Hosted runners have changing IP addresses, so an environment locked to one IP is unreachable from them: build the legacy system on the runner (set the repo variable `PARITY_RUNNER`, e.g. `windows-latest`), or use a self-hosted runner that can reach it.
    - Or, when the legacy environment is packaged as a composite action, add `.github/actions/legacy-up/action.yml` that `uses:` it; the parity job then runs that action instead of `legacy-up.sh`. Same-owner private actions need the source repo's Actions access set to the owner.
    - `deploy.sh`: deploy `out/`; credentials only from the `production` environment's secrets.
 4. **Repository settings** (ask a human; agents don't change protection rules):
    - Secret `E2E_ENV`: `KEY=VALUE` lines for test accounts (e.g. passwords named in `targets.json`). Node variant: secret `CI_DB_PASSWORD`, a throwaway password for the database service container.
-   - Variables: `AGENT_LOGINS` (the accounts the agent acts as, for the gate's sign-off check), `DESIGN_APPROVERS` (design-gated builds: the logins whose APPROVED review on the design PR signs off a full-tier contract), optional `PARITY_RUNNER`, `DEPLOY_ENABLED`.
+   - Variables: `AGENT_LOGINS` (the accounts the agent acts as, for the gate's sign-off check), `DESIGN_APPROVERS` (design-gated builds: the logins whose APPROVED review on the design PR signs off a full-tier contract), `E2E_TIERS` (above), optional `PARITY_RUNNER`, `DEPLOY_ENABLED`.
    - Branch protection on `main`: require `backend`, `frontend`, `e2e` and `evidence-gate`.
+   - Labels: `e2e-full`, `parity`, `parity-full`, `fixes-main`.
    - Environment `production` with required reviewers.
-5. `ci_setup.py check`, then push a branch and open a draft PR; it must be green before any feature work (the `e2e` job passes with no specs yet). Add the `parity` label once to prove the parity job. Specs proven on the baseline land in the PR that implements their stories, so `e2e` stays green on `main`.
+5. `ci_setup.py check`, then push a branch and open a draft PR; it must be green before any feature work. The scaffold's first spec carries ` @smoke` (with tiers on, a smoke tier that selects nothing fails). Add the `parity` label once to prove the parity job. Specs proven on the baseline land in the PR that implements their stories, so the suite stays green on `main`.
 
 ## Node back end (`--backend node`)
 
-For a TypeScript/Node back end (npm workspaces), use `ci_setup.py install --backend node --backend-dir <api workspace dir> --frontend-dir <web workspace dir> --frontend-dist <web build dir> [--e2e-dir .] [--node-version 24]`. It renders `templates/workflows/ci-node.yml` instead of the .NET template:
+For a TypeScript/Node back end (npm workspaces), use `ci_setup.py install --backend node --backend-dir <api workspace dir> --frontend-dir <web workspace dir> --frontend-dist <web build dir> [--e2e-dir .] [--node-version 24]`. It renders `templates/workflows/ci-node.yml` instead of the .NET template, with the same E2E, tier and parity jobs:
 
 | Job | Does |
 |---|---|
 | backend | `npm ci`, waits for the SQL Server service container (`ci/wait-db.sh`), `db:migrate` + `db:seed`, `build`, `test:ci -w <backend-dir>` (JUnit) |
 | frontend | `npm ci`, `build -w <frontend-dir>`, `test:ci -w <frontend-dir>` (JUnit) |
-| e2e | services SQL Server + smtp4dev mail catcher (web on :5000, SMTP on :25, `/api/messages` like the legacy mail catcher); build from source, `ci/start-app.sh`, Playwright `new` project |
-| parity | `legacy-up` (composite action or hook), `ci/db-up.sh` (a database server for the new app on the same runner, e.g. windows), build, `ci/start-app.sh`, `parity.py run` |
-| evidence-gate | as above |
+| e2e-smoke, e2e-full | services SQL Server + smtp4dev mail catcher (web on :5000, SMTP on :25) per job; build from source, `ci/start-app.sh`, Playwright `new` project |
+| parity-legacy | `legacy-up` composite action on `PARITY_RUNNER`, the legacy suite in `LEGACY_SHARDS` shards |
 
 - No deploy job: add one only when the project deploys.
 - Each workspace with tests needs a `test:ci` script writing JUnit to `"$JUNIT_OUTPUT"` (Vitest: `vitest run --reporter=default --reporter=junit --outputFile.junit="$JUNIT_OUTPUT"`).
-- Hooks: `start-app.sh` (migrate, seed, start the built app in the background, wait until it answers on the `new` target URL), `wait-db.sh` (poll the DB until it accepts connections), `db-up.sh` (parity runner only), `legacy-up.sh` (unless the composite action exists).
+- Hooks: `start-app.sh` (migrate, seed, start the built app in the background, wait until it answers on the `new` target URL), `wait-db.sh` (poll the DB until it accepts connections, with a bound), `db-up.sh` (only if the new app must run on the parity runner), `legacy-up.sh` (unless the composite action exists).
 - `check` knows the variant from the workflow header and checks the Node hooks instead of `deploy.sh`; there is no test-project (`.csproj`) check to satisfy.
 
 ## `upgrade`
 
-Re-run `install` with the same options (the workflow and hooks are kept; `.agentic/` is refreshed to the plugin's current version). Commit `.agentic/` in its own commit so the diff shows exactly which process version changed.
+Re-run `install` with the same options (the workflow, hooks and `ci/` scripts are kept; `.agentic/` is refreshed to the plugin's current version; `--force` replaces the workflow and scripts, never the hooks). Commit `.agentic/` in its own commit so the diff shows exactly which process version changed.
 
 ## Notes
 
-- Creating a PR with a label starts two runs; the workflow's concurrency group cancels the older one. Read the newer run.
+- Creating a PR with a label starts two runs; the PR concurrency group cancels the older one. Read the newer run.
 - Keep app-specific commands in the hooks and the workflow's `env` block, so the workflow stays comparable across projects.
+- The scripts' tests are in the harness repository (`tests/test_ci_scripts.py`); the scripts use node's standard library only.

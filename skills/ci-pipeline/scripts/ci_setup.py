@@ -9,12 +9,13 @@
   ci_setup.py check [--repo .]
 
 install renders .github/workflows/ci.yml (kept if it exists, unless --force), copies the ci/ hook stubs that
-don't exist yet, and vendors this plugin's evidence gate and parity tools into .agentic/ with the process
-version, so CI needs no access to the plugin repository and every run is pinned to one process version.
-Re-run install to refresh .agentic/ after upgrading the plugin.
+don't exist yet and the ci/ pipeline scripts (the E2E plan, pull-request selection, the red-main item and report,
+the time budget, the culprit search; kept if they exist, unless --force), and vendors this plugin's evidence gate
+and parity tools into .agentic/ with the process version, so CI needs no access to the plugin repository and every
+run is pinned to one process version. Re-run install to refresh .agentic/ after upgrading the plugin.
 
-check fails when placeholders or hook stubs remain, a path in the workflow doesn't exist, test projects
-lack the JUnit logger, the frontend has no test:ci script (or leaves $JUNIT_OUTPUT unquoted), or actionlint (when installed) reports problems.
+check fails when placeholders or hook stubs remain, a path or a ci/ script the workflow names doesn't exist, test
+projects lack the JUnit logger, the frontend has no test:ci script (or leaves $JUNIT_OUTPUT unquoted), or actionlint (when installed) reports problems.
 """
 from __future__ import annotations
 
@@ -37,6 +38,10 @@ VENDOR = {  # plugin path -> path under .agentic/ (keeps the action's relative p
 HOOKS = ("start-app.sh", "legacy-up.sh", "deploy.sh")
 # Node back end: no deploy job (nothing is deployed); db hooks give the app its database server.
 NODE_HOOKS = ("start-app.sh", "legacy-up.sh", "db-up.sh", "wait-db.sh")
+# Pipeline scripts (templates/ci/): the plan of E2E jobs, the pull request's tests, the red-main item and report, the
+# time budget, the culprit search. Both variants; the workflow runs them with the runner's own node.
+CI_SCRIPTS = ("e2e-plan.mjs", "select-pr-specs.mjs", "run-history.mjs", "red-main-issue.mjs", "red-main-report.mjs",
+              "time-budget.mjs", "find-culprit.sh")
 NON_PATH_ENV = {"DOTNET_NOLOGO", "DB_PASSWORD", "DATABASE_URL", "LEGACY_MEMBER_PASSWORD"}
 STUB = "is still the template stub"
 PM = {"npm": ("npm ci", "npm run"), "bun": ("bun install --frozen-lockfile", "bun run")}
@@ -86,6 +91,14 @@ def cmd_install(a) -> int:
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(TEMPLATES / "hooks" / h, dst)
         print(f"wrote {dst} (stub: fill it in)")
+    for name in CI_SCRIPTS:
+        dst = repo / "ci" / name
+        if dst.exists() and not a.force:
+            print(f"exists, kept: {dst} (--force to replace)")
+            continue
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(TEMPLATES / "ci" / name, dst)
+        print(f"wrote {dst}")
     vend = repo / ".agentic"
     for src, dst in VENDOR.items():
         (vend / dst).parent.mkdir(parents=True, exist_ok=True)
@@ -118,6 +131,9 @@ def cmd_check(a) -> int:
                 continue
             if not (repo / v).exists() and k != "FRONTEND_DIST":
                 errs.append(f"ci.yml: {k}={v} does not exist")
+        for script in sorted(set(re.findall(r"\bci/[\w.-]+\.(?:mjs|sh)\b", text)) - {f"ci/{h}" for h in HOOKS + NODE_HOOKS}):
+            if not (repo / script).is_file():
+                errs.append(f"ci.yml runs {script}, which does not exist: run install")
     for h in (NODE_HOOKS if wf.is_file() and "Node back-end variant" in wf.read_text() else HOOKS):
         p = repo / "ci" / h
         if not p.is_file():

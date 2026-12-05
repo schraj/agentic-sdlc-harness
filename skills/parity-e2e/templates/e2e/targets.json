@@ -10,6 +10,7 @@
     },
     "new": {
       "baseURL": "http://localhost:5000",
+      "baseURLEnv": "NEW_BASE_URL",
       "driver": "new",
       "reset": "",
       "accounts": { "Member": { "username": "member1", "passwordEnv": "NEW_MEMBER_PASSWORD" } }

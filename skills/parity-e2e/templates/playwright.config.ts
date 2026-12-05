@@ -10,7 +10,7 @@ const pending = !!process.env.E2E_PENDING;
 export default defineConfig({
   testDir: pending ? 'e2e' : 'e2e/specs',
   ...(pending ? { testMatch: ['specs/**/*.spec.ts', 'pending/**/*.spec.ts'] } : {}),
-  workers: 1,      // targets share seeded data; parallelize only once specs are proven independent
+  workers: 1,      // one worker per job; the suite is split across CI jobs (shards), each with its own app and data
   retries: 0,      // a retry would hide the flakiness that makes parity results meaningless
   timeout: 60_000,
   use: { trace: 'retain-on-failure', screenshot: 'only-on-failure' },

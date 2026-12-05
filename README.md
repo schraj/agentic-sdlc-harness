@@ -43,7 +43,7 @@ carries on.
 | [`brief/CHANGELOG.md`](brief/CHANGELOG.md) | What changed in each version, and the evidence for it |
 | [`operator/`](operator/) | The operator's scripts: setup, launch, resume at gates, closing reviews |
 | [`review/`](review/) | How the closing reviews are organised |
-| [`skills/`](skills/) | The agent skills the brief names, as used in the runs, with `actions/` and `tests/` |
+| [`skills/`](skills/) | The agent skills the brief names, as used in the runs, with `actions/` and `tests/`. `ci-pipeline` builds a CI that is fast from the first commit, with an optional two-tier mode (one repository variable, on in a build run, off at handover) that enforces "merge nothing while main is red" |
 | [`tools/`](tools/) | `req-view.py` (the requirements page), `trace.py`, a GitHub App token helper |
 | [`results/`](results/) | [First results](results/results.md) and the [lessons](results/lessons.md) they support |
 

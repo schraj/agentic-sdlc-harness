@@ -145,7 +145,7 @@ The skills in `.claude/skills/` are the method: `workspace`, `doc-ingest`, `kb-b
 **Question items.** Two kinds, kept apart.
 - Questions for the business, which the requirements stage produces, are labelled `req:question`. Each states the assumption you proceed on and what would change under the other answer.
 - Questions to the operator are labelled `question`: open one when the code, the documents and the running legacy application do not settle something you need. State the question, the assumption, what rests on it, and what changes under the other answer; then carry on.
-- If a wrong assumption gets more expensive with every work item built on it, also add `answer-soon`, assign the item to `{{OWNER}}`, and put `@{{OWNER}}` in the first line: he is notified of those. Use it for anything that changes what is built next. Use the mention for `answer-soon` and `BROKEN:` items only.
+- If a wrong assumption gets more expensive with every work item built on it, also add `answer-soon`, assign the item to `{{OWNER}}`, and put `@{{OWNER}}` in the first line: he is notified of those. Use it for anything that changes what is built next. Use the mention for `answer-soon` and `BROKEN:` items only (not the pipeline's `BROKEN: main is red` item, which is yours).
 - **He may answer any item at any time.** Read every open item and its comments at each resume and at the start of each stage, sub-stage and work item. Apply an answer when you find it: link the change and close the item.
 
 ## Stages
@@ -174,7 +174,7 @@ The skills in `.claude/skills/` are the method: `workspace`, `doc-ingest`, `kb-b
    7. **Consistency review.** Before any outside reviewer: a subagent that wrote none of it checks the document against itself, the decision records, the requirements and the quality requirements, and you fix what it finds.
    8. **Attack by both reviewers** (see "Model use"): `docs/design-attack-claude.md`, `docs/design-attack-astra.md`, then `docs/design-attack.md` with one row per finding, its source, and what you did with it (`adopted`, `rejected`, `deferred`) and why. Do not merge near misses.
    9. Open the pull request and stop for the design gate.
-6. **`ci-pipeline`, then the scaffold** (marker `scaffold`), as the approved design says. See "CI cost". The scaffold carries one real spec that runs on both applications (for example, that one page of the build scope loads), so that no test job is ever empty.
+6. **`ci-pipeline`, then the scaffold** (marker `scaffold`), as the approved design says. See "CI cost" and "CI tiers". Build the pipeline to the skill's "Fast from the first commit" rules now; they are not retrofitted. Set the repository variable `E2E_TIERS` to `on`. The scaffold carries one real spec that runs on both applications (for example, that one page of the build scope loads), tagged `@smoke`, so that no test job is ever empty.
 7. **`parity-e2e write`** for the build scope's stories, laid out as the scope rules say (the scaffold's first spec becomes part of the suite). Prove each spec on legacy three times running before the code it tests is written, and record the legacy-only run that proves it (a `one-side-only` spec that legacy cannot run is excepted, with its reason). A spec whose feature is not built yet waits in `e2e/pending/`, outside the suites; it moves into the suite in the pull request that builds its feature, and none may remain at stage 9.
    - **Setting up and reading are different.** A spec may set up data on the new application through a test-only route and on legacy through its pages; it reads results only as a user would.
    - **Specs talk only to a driver.** A driver does on each application what a user would do and reads what a user would read. It never translates one application's output into the other's, never answers a request on an application's behalf, and never reads from a test API what a user would get from a page or a mail. Where the two applications show something differently, that is a difference to list, not something for the driver to hide.
@@ -185,7 +185,7 @@ The skills in `.claude/skills/` are the method: `workspace`, `doc-ingest`, `kb-b
    2. **`contract write`**: the contract names the numbered statements and quality requirements the item enforces, and its tests carry those numbers. Post it and proceed.
    3. Implement (marker `implement`), with unit, E2E and parity tests run locally.
    4. **`contract evidence`**, then the pull request, then "The merge rule". Then `workspace release` and close the task.
-9. **Part review** (marker `review`), when the work items are merged. The reviewer and Astra find; you fix, through ordinary pull requests; then the same reviewers re-check, once, only the statements, specs and entries the fixes touched.
+9. **Part review** (marker `review`), when the work items are merged. First add this part's CI figures to `docs/ci-cost.md` (see "CI tiers"). The reviewer and Astra find; you fix, through ordinary pull requests; then the same reviewers re-check, once, only the statements, specs and entries the fixes touched.
    1. **Trace** (`docs/trace.md`): each numbered statement and quality requirement against the tests tagged with its number, generated from the tests. Each row carries the result of its bite check from 9.3; a row without one reads `not shown to bite`.
    2. **Audit** (`docs/design-audit-claude.md`, `-astra.md`, and `docs/design-audit.md` with both marks): each statement `holds`, `departs` (file and line) or `cannot tell`. A departure found by either reviewer is a departure.
    3. **Does it bite?** On a scratch branch, never merged, break each rule in one place and run its check; a check that stays green is no check. Do the same for **every parity spec whose point is that something does not happen, every exception, and every driver function that reads a result**: break the application or the expectation and see the spec fail. Fix what does not bite.
@@ -204,24 +204,42 @@ The skills in `.claude/skills/` are the method: `workspace`, `doc-ingest`, `kb-b
     4. **The tracker says what is true.** Close each story that is preserved, with a link to its tests. What stays open is backlog: unbuilt parts, kept bugs, unanswered questions.
     5. **Remove process residue** from `main`, last, in one pull request: `.claude/` and `.agent/` (skills, contracts, evidence, the evidence gate and its job), scratch scripts, run logs, the per-reviewer attack and audit files, and superseded decision records (keep an index line for each). Copy them to the knowledge base first. The files named under "Done when" stay. Source comments explain the code; they do not cite work items or the run.
     6. **Newcomer test.** A subagent that has seen nothing of this run gets a fresh clone and one small task. **The reviewer chooses the task,** which must touch a migration, a route, a page and a test. The reviewer then checks the change against `docs/conventions.md`. Record the task, what it got wrong, and what you changed in the guide as a result. Do the same once with Astra through Codex (`-s workspace-write`, in the `{{RUN}}-astra` copy, with dependencies installed beforehand, since its sandbox has no network); judge its change by the reviewer's reading of the diff and by running the tests yourself.
-    7. **Regenerate after the last code change:** the trace with its bite column, the parity summary, the exception count, the requirements page. Every generated or dated document states the commit it is true at.
+    7. **Turn the tiers off:** delete the `E2E_TIERS` variable, and say in `AGENTS.md` that every pull request now runs the whole suite, how to turn the tiers on, and when it pays (pull requests waiting for E2E more than for review).
+    8. **Regenerate after the last code change:** the trace with its bite column, the parity summary, the exception count, the requirements page. Every generated or dated document states the commit it is true at.
 15. **Final report** (marker `report`). Before you publish it, a subagent that wrote none of it checks every claim against the repository and the CI records, and you correct what is wrong and move what it cannot confirm to a section "Not confirmed".
 
 ## CI cost
 
 Runner minutes are the operator's money, and the legacy job is most of it.
 
-1. **The new-target suite runs on every pull request and every push to `main`,** once per commit: one job produces the report every gate reads. On a pull request that does not touch `e2e/`, the comparison uses the legacy report of the last passing whole-suite run on `main`, and says which run.
+1. **The new-target suite runs once per event,** split across shards: the whole suite on every push to `main` and, with the tiers off, on every pull request; with them on, a pull request runs its tier (see "CI tiers"). The comparison reads those reports; no job runs the new suite a second time. On a pull request that does not touch `e2e/`, the comparison uses the legacy report of the last passing whole-suite run on `main`, and says which run.
 2. **The legacy job runs** on a pull request that changes anything under `e2e/` (limited to the spec files changed or importing what changed); on a schedule on `main`, the whole suite, every {{PARITY_SCHEDULE_HOURS}} hours when `main` has moved since the last scheduled run that passed; and on a pull request labelled `parity-full`, the whole suite, which you use at stage 10 and on the pull request that carries the last code change.
 3. **A failed scheduled run stops merging** until a whole-suite run passes; merge nothing but the fix. Open a bug item naming the pull requests merged since the last passing run. **A red run on `main` is always investigated** and its cause recorded.
-4. **Cheap first:** the legacy job and the new-target suite start only after backend, frontend and lint have passed.
+4. **Cheap first:** the legacy job starts only after backend, frontend and lint have passed. The new-target jobs do not wait for them: they start at once, beside them.
 5. **Do not push to a branch while its legacy job is running,** unless it has already failed. A cancelled legacy job is paid for.
 6. **Zero tests is a failure** in every test job and in the comparison. The comparison fails unless every legacy shard reported success, not merely a report.
 7. `docs/ci-cost.md`: minutes by job at the end of stage 10, computed from job durations rounded up to the minute, {{CI_MINUTE_RULE}}.
 
+## CI tiers
+
+The repository variable `E2E_TIERS` is the switch: `on` in a build run, from the scaffold; off from handover. Keep the pull request fast however large the suite grows.
+
+1. **On a pull request, the tier:** the smoke set, the tests the work item's contract cites, and every spec file the pull request adds or changes. Never choose tests by guessing from changed source files. To run the whole suite on a pull request, label it `e2e-full`.
+2. **On every merge to `main`, the whole suite,** once, in shards. Do not wait for it before starting the next work item.
+3. **When it fails on `main`, `main` is red.** The pipeline opens one item `BROKEN: main is red at <sha>`, assigned to the author of the newest merged pull request in the range; it is yours, not an `operator-request`, and needs no mention. Under marker `ci-fix`:
+   1. **Stop merging.** While the item is open, the `e2e` check fails on every pull request but one labelled `fixes-main`.
+   2. **Find the commit by bisection,** running only the failing tests across the commits since the last whole-suite pass (`ci/find-culprit.sh`, the command is in the item). Record the commits it covered.
+   3. **Revert that commit** by default; fix forward only when the fix is small and obvious. Either goes in a pull request labelled `fixes-main`.
+   4. **Reopen its work item** and add the failing test to its contract.
+   5. The next whole-suite pass on `main` closes the item. Then push or relabel any pull request whose `e2e` check failed meanwhile.
+4. **Keep what the search depends on:** one squashed commit per work item; no retries; runs on `main` never cancelled.
+5. **Report it at each part close,** in `docs/ci-cost.md`, from `ci/red-main-report.mjs` and your own log: how many times `main` went red, how long each time, how many commits each search covered, queue and run minutes per run, and your own minutes waiting on CI per work item.
+
+An infrastructure failure (a step named `infra:`) opens no item and is not red; see "Environment".
+
 ## The merge rule
 
-Merge a pull request only when, on its head commit: CI is green; the new-target suite has passed; the legacy job has passed for any spec the pull request changed; and the last scheduled legacy run on `main` is green. After any new commit, wait again. Never merge with one of these jobs pending.
+Merge a pull request only when, on its head commit: CI is green; the new-target suite has passed (with the tiers on: the pull-request tier, and `main` is not red); the legacy job has passed for any spec the pull request changed; and the last scheduled legacy run on `main` is green. With the tiers on, the whole-suite result is checked after the merge, not before. After any new commit, wait again. Never merge with one of these jobs pending.
 
 - **Starting cases.** Before the pipeline exists, document pull requests merge without it. Until a scheduled run has completed, a missing one counts as green.
 - **When the last scheduled run is red** (infrastructure failures apart), only the fix may merge, and only on a `parity-full` pass of its own head.
