@@ -147,7 +147,8 @@ __SETUP_BUN__      - name: Build the app into out/backend and out/frontend
         run: npx playwright install --with-deps chromium
         working-directory: ${{ env.E2E_DIR }}
       - id: app
-        name: "infra: start the app"
+        # Not infra: it migrates and seeds too, so its failure is the code's.
+        name: "start the app"
         timeout-minutes: 10
         run: ci/start-app.sh            # serves out/backend + out/frontend, waits until both answer
       - run: npx playwright test --project new --reporter list,junit --grep "$GREP"   # zero tests fails: tag a smoke set
@@ -202,7 +203,8 @@ __SETUP_BUN__      - name: Build the app into out/backend and out/frontend
         run: npx playwright install --with-deps chromium
         working-directory: ${{ env.E2E_DIR }}
       - id: app
-        name: "infra: start the app"
+        # Not infra: it migrates and seeds too, so its failure is the code's.
+        name: "start the app"
         timeout-minutes: 10
         run: ci/start-app.sh
       # --pass-with-no-tests: a shard can be empty while the suite has fewer files than shards

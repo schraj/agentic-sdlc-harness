@@ -213,7 +213,7 @@ def test_select_command_on_a_scratch_repository(tmp_path):
 # --- run-history.mjs ------------------------------------------------------------------------------------------------
 
 def job(name, conclusion, failed_step=None):
-    steps = [{"name": "infra: start the app", "conclusion": "failure" if failed_step == "infra" else "success"},
+    steps = [{"name": "infra: database", "conclusion": "failure" if failed_step == "infra" else "success"},
              {"name": "Run npx playwright test", "conclusion": "failure" if failed_step == "tests" else "success"}]
     return {"name": name, "conclusion": conclusion, "steps": steps}
 

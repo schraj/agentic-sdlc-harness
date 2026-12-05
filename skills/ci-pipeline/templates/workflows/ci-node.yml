@@ -155,7 +155,8 @@ jobs:
         timeout-minutes: 5
         run: ci/wait-db.sh
       - id: app
-        name: "infra: start the app"
+        # Not infra: it migrates and seeds too, so its failure is the code's.
+        name: "start the app"
         timeout-minutes: 10
         run: ci/start-app.sh            # migrates, seeds, starts the built app, waits until it answers
       - run: npx playwright test --project new --reporter list,junit --grep "$GREP"   # zero tests fails: tag a smoke set
@@ -213,7 +214,8 @@ jobs:
         timeout-minutes: 5
         run: ci/wait-db.sh
       - id: app
-        name: "infra: start the app"
+        # Not infra: it migrates and seeds too, so its failure is the code's.
+        name: "start the app"
         timeout-minutes: 10
         run: ci/start-app.sh
       # --pass-with-no-tests: a shard can be empty while the suite has fewer files than shards

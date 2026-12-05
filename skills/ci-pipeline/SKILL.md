@@ -38,7 +38,7 @@ Speed is built in at the scaffold, not retrofitted onto a finished suite. These 
 6. **Tag the smoke set as specs are written** (` @smoke` at the end of the title): sign-in for each kind of user, one read and one write per area. Not afterwards.
 7. **A suite runs once per event.** No two jobs run the same specs; parity reads `e2e-full`'s reports instead of running the new suite again.
 8. **Fewer, fuller jobs.** Each job is billed rounded up to a minute and pays its own set-up; add a shard when a shard runs long, not before.
-9. **A time limit on every step that starts an environment** (`timeout-minutes`, step named `infra: …`). Its failure is reported as infrastructure, not as a test result, and opens no red-main item.
+9. **A time limit on every step that starts an environment** (`timeout-minutes`, step named `infra: …`). That means what the pipeline brings in from outside: the database container, the browsers, the legacy environment. Starting the new application is not one of them (it migrates and seeds; its failure is the code's): it gets a time limit but no `infra:` name. Its failure is reported as infrastructure, not as a test result, and opens no red-main item.
 10. **Know the queue rules.** A concurrency group holds one pending run; a third arrival cancels it. So pull requests share a group (a new commit cancels the older run) and every other run has a group of its own.
 11. **Measure before fixing,** per-test times on a fresh database. A long-used database misleads.
 12. **Nothing global to the application in a test** (a test clock, a shared cache, a fake directory, a fixed-length list any test can change). Give each test its own, or mark the file serial the day it is written.

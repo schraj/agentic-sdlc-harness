@@ -137,8 +137,9 @@ def test_both_variants_carry_the_two_modes_the_alarm_and_the_one_e2e_check(tmp_p
             assert f"  {j}:\n    needs: [e2e-plan]\n" in wf, (variant, j)
         # runs on main are never cancelled or queued behind each other
         assert "cancel-in-progress: ${{ github.event_name == 'pull_request' }}" in wf and "github.run_id" in wf
-        # every step that starts an environment has a time limit and is named as infrastructure
-        assert wf.count('name: "infra: start the app"\n        timeout-minutes: 10') == 2, variant
+        # starting the application has a time limit but is not infrastructure: it migrates and seeds
+        assert wf.count('name: "start the app"\n        timeout-minutes: 10') == 2, variant
+        assert 'infra: start the app' not in wf, variant
         if shutil.which("actionlint"):
             r = subprocess.run(["actionlint", ".github/workflows/ci.yml"], cwd=repo, capture_output=True, text=True)
             assert r.returncode == 0, (variant, r.stdout)
