@@ -130,8 +130,9 @@ What to keep in mind:
   run `setup` again.
 - There is no gate between the scaffold and the first work item, so there is no snapshot there
   unless the brief adds a stop.
-- **Not yet run end to end.** Saving has been run against a real pair of repositories; restoring
-  has only been run against a stand-in for GitHub.
+- **Not yet run end to end through `build.sh`.** Saving and restoring have each been run against
+  real repositories, with every item written by the operator. Writing as the agent's App during a
+  restore, and the `setup` and `launch` paths of a replay, have not been run.
 
 ## To use them
 
