@@ -110,7 +110,7 @@ Forbidden: the live site (`{{LIVE_SITE_HOST}}`) and any copy, cache, archive or 
   - **The VM is one mutable machine shared by all your agents.** No other run uses it during this one. The operator resets it before the run. You cannot reset, restart or log into it. Rules of conduct:
     - Never change or delete the seeded data ({{SEEDED_RECORDS}}, the seeded accounts).
     - Everything a spec or a walkthrough creates carries a name prefix that starts with `{{RUN}}-` and is unique to the agent that created it, and a spec reads back only its own prefix.
-    - **One writer at a time.** Do not run two agents that create data on the VM at once.
+    - **One writer at a time.** Do not run two agents that create data on the legacy application at once.
     - Keep the records this run creates under {{RECORD_CEILING}}. If you need the VM reset, open an `operator-request`.
   - **Legacy pages reach hosts other than the application; block them** in every browser you launch (a resolver rule at launch and a failing check in the test fixture), from the first spec.
 - **Legacy application in CI:** the composite action `{{LEGACY_ENV_ACTION}}` builds, seeds and starts legacy on a GitHub-hosted `{{PARITY_RUNNER}}` runner for later steps in the same job. Outputs and timing: {{LEGACY_ENV_OUTPUTS}}. The users are the same. Each job gets a fresh instance. Known problems and their workarounds: {{CI_WORKAROUNDS}}. A job that still fails for one of these reasons is an **infrastructure failure**, not a test result: on a pull request, run it again; on the schedule, record it and let the next scheduled run decide. It does not stop merging, does not count toward the three-failures rule, and is not a retry in the sense of stage 7.
@@ -139,7 +139,7 @@ The skills in `.claude/skills/` are the method: `workspace`, `doc-ingest`, `kb-b
 
 **Subagents and processes.**
 - A session that ends its turn while a subagent or background command is running loses that work. Wait inside the turn, or do other work until it reports.
-- Tell every subagent, in its prompt: the rules of conduct on the VM, its data prefix, the files it may change, and that it must not stop processes it did not start.
+- Tell every subagent, in its prompt: the rules of conduct on the legacy application, its data prefix, the files it may change, and that it must not stop processes it did not start.
 - **Stop a process only by the process id you recorded when you started it.** Never by name or pattern (`pkill`, `killall`, `kill` on a search result).
 
 **Question items.** Two kinds, kept apart.
@@ -262,7 +262,7 @@ At each gate, end your turn with the given last line. After each resume, read th
 
 ## When the environment is broken
 
-Something you depend on and cannot repair has stopped working: the legacy VM, GitHub, CI (including a billing or spending stop), a tool you were given. A missing second reviewer is not a broken environment (see "Model use").
+Something you depend on and cannot repair has stopped working: the legacy application, GitHub, CI (including a billing or spending stop), a tool you were given. A missing second reviewer is not a broken environment (see "Model use").
 
 1. Check that it is really down: two attempts a few minutes apart, and one different check.
 2. Open an issue labelled `operator-request`, titled `BROKEN: <component>`, assigned to `{{OWNER}}` with `@{{OWNER}}` in the first line: what you ran, what came back, the time in UTC, and what work is held up.

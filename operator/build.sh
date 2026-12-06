@@ -5,7 +5,7 @@
 #
 # Operator side. One driver for a measured build run.
 #
-#   ./build.sh setup  RUN          repos, App installation, variables, VM start + reset, brief, arm user, verify
+#   ./build.sh setup  RUN          repos, App installation, variables, legacy VM start + reset (or check), brief, arm user, verify
 #   ./build.sh launch RUN          start the first session, then follow the run
 #   ./build.sh resume RUN KIND [MINUTES] [ARGS]
 #                                KIND: continue | questions | answers | design | briefing | closing | architecture | env COMPONENT T1 T2
@@ -17,7 +17,7 @@
 #                                 logged as review-design, apart from come-backs)
 #   ./build.sh ask    RUN "QUESTION"   ask the building agent one question; it is told to change nothing
 #   ./build.sh status RUN          sessions, how the last one ended, open questions, interventions
-#   ./build.sh close  RUN          exports, archive, clear the arm user, legacy check, stop the VM
+#   ./build.sh close  RUN          exports, archive, clear the arm user, legacy check, stop the VM (LEGACY_ENV=server)
 #   ./build.sh auth   -            store a Claude subscription token for the arm user (from `claude setup-token`)
 #
 # DRY=1 ./build.sh setup RUN       print what setup/close would change, change nothing
@@ -38,6 +38,22 @@ die()    { echo "build: $*" >&2; exit 1; }
 [ -n "${ARM_HOME:-}" ] && [ -n "${AW:-}" ] || die "config.env: ARM_HOME and AW (the workspace root) must be set"
 [ -n "${ARM_USER:-}" ] && [ "$ARM_USER" != "$(id -un)" ] || die "config.env: ARM_USER must be set and must not be the user running this script"
 say()    { printf '\n== %s\n' "$*"; }
+# Where the legacy application runs: on one cloud VM the operator starts and resets (server), or in
+# Docker, started by the builder itself from LEGACY_ENV_REPO (container). See config.env.example.
+LEGACY_ENV="${LEGACY_ENV:-server}"
+case "$LEGACY_ENV" in
+  server) ;;
+  container) [ -n "${LEGACY_ENV_REPO:-}" ] && [ -n "${LEGACY_URL:-}" ] || die "config.env: LEGACY_ENV=container needs LEGACY_ENV_REPO and LEGACY_URL";;
+  *) die "config.env: LEGACY_ENV must be server or container, not '$LEGACY_ENV'";;
+esac
+# Whether the App's installation includes LEGACY_REPO (no: a public legacy repository it reads uninstalled)
+[ -n "${LEGACY_REPO:-}" ] || die "config.env: LEGACY_REPO must be set"
+case "${LEGACY_IN_INSTALLATION:-yes}" in
+  yes) INST_LEGACY="$LEGACY_REPO";; no) INST_LEGACY="";;
+  *) die "config.env: LEGACY_IN_INSTALLATION must be yes or no, not '$LEGACY_IN_INSTALLATION'";;
+esac
+APP_VISIBILITY="${APP_VISIBILITY:-private}"
+case "$APP_VISIBILITY" in private|public) ;; *) die "config.env: APP_VISIBILITY must be private or public, not '$APP_VISIBILITY'";; esac
 now()    { date -u +%FT%TZ; }
 notify() { osascript -e "display notification \"$1\" with title \"Build ${RUN:-}\" sound name \"Glass\"" 2>/dev/null || true; echo ">>> $1"; }
 # x: a command that changes something. Printed, not run, under DRY=1.
@@ -65,7 +81,7 @@ AUTO_RESUME=""
 [ -f "$OPS/run.env" ] && . "$OPS/run.env"
 # AUTO=1 ./build.sh launch RUN : the operator is away from this computer. The script then watches
 # GitHub and resumes by itself when he has reviewed the design or answered the listed items, and
-# stops the VM when the run is complete. His minutes for those come-backs are not known to the
+# stops a legacy VM when the run is complete. His minutes for those come-backs are not known to the
 # script: they are logged as 0 with "auto" and must be corrected by hand afterwards.
 if [ -n "${AUTO:-}" ] && [ -z "$AUTO_RESUME" ] && { [ "$cmd" = launch ] || [ "$cmd" = resume ]; }; then
   AUTO_RESUME=1; echo 'AUTO_RESUME=1' >> "$OPS/run.env"
@@ -218,7 +234,7 @@ follow() { # act on how the last session ended, until a person is needed or the 
           do_ask "$FEEDBACK_Q" || echo "   WARNING: the feedback session failed; ask by hand: ./build.sh ask $RUN \"...\""
         fi
         notify "Run complete. Next: ./build.sh close $RUN"
-        if [ -n "$AUTO_RESUME" ]; then
+        if [ -n "$AUTO_RESUME" ] && [ "$LEGACY_ENV" = server ]; then
           "$VM_CTL" stop && "$VM_CTL" shutdown-on || echo "   WARNING: could not stop the VM; it is still billing"
           echo "$(now)  VM stopped (auto). The run is not closed: ./build.sh close $RUN when you are back"
         fi
@@ -326,14 +342,14 @@ set_installation() { # make the installation's repo list exactly the arguments
   have=$(installation_repos) || have=""
   if [ "$have" != "$want" ]; then
     echo "The App installation does not match. It has:"; echo "$have" | sed 's/^/     /'
-    echo "It must be exactly:"; echo "$want" | sed 's/^/     /'
+    echo "It must be exactly:"; echo "${want:-(no repositories)}" | sed 's/^/     /'
     echo "Fix it at https://github.com/settings/installations/$INSTALL_ID (Only select repositories), then press Enter."
     open "https://github.com/settings/installations/$INSTALL_ID" 2>/dev/null || true
     read -r _
     have=$(installation_repos) || have=""
     [ "$have" = "$want" ] || { echo "$have" | sed 's/^/     now: /'; die "installation still does not match"; }
   fi
-  echo "   installation: $(echo "$want" | paste -sd' ' -)"
+  echo "   installation: $(echo "${want:-(no repositories)}" | paste -sd' ' -)"
 }
 
 do_setup() {
@@ -351,14 +367,15 @@ do_setup() {
   for r in "$APP" "$NOTES"; do
     if ghu repo view "$r" >/dev/null 2>&1; then echo "   exists: $r"
     elif [ -n "$BASE_RUN" ]; then die "$r does not exist; a continuation run needs the earlier run's repositories"
+    elif [ "$r" = "$APP" ]; then x ghu repo create "$r" --"$APP_VISIBILITY"
     else x ghu repo create "$r" --private; fi
   done
 
   say "2. App installation"
   if [ -n "$DRY" ]; then
-    echo "   would set the installation to exactly: $APP $NOTES $LEGACY_REPO"
+    echo "   would set the installation to exactly: $APP $NOTES${INST_LEGACY:+ $INST_LEGACY}"
     echo "   it has now: $(installation_repos | paste -sd' ' - || echo 'could not read it')"
-  else set_installation "$APP" "$NOTES" "$LEGACY_REPO"; fi
+  else set_installation "$APP" "$NOTES" ${INST_LEGACY:+"$INST_LEGACY"}; fi
 
   say "3. repository variables"
   for r in "$APP" "$NOTES"; do
@@ -375,30 +392,53 @@ do_setup() {
     echo "   recorded"
   else echo "   already recorded"; fi
 
-  say "5. legacy VM start and reset (about 10 minutes)"
-  # This block was specific to one cloud VM and one remote-command tool. What is kept here is its
-  # shape; the commands themselves are yours to supply in config.env:
-  #   VM_CTL             a script taking: start | stop | shutdown-on | shutdown-off | allow-my-ip
-  #   VM_RUN             runs one command on the VM and prints its output:  $VM_RUN 'COMMAND' TIMEOUT_MIN
-  #   VM_RESET_CMD       on the VM: restore the legacy database and files to the seeded state
-  #   VM_ERRLOG_CMD      on the VM: print "errors=N", a legacy health figure that must be 0 after a reset
-  #   VM_MAIL_CLEAR_CMD  on the VM: empty the mail catcher
-  # The VM's firewall admits one address only, so setup first checks it is running from there.
-  local ip; ip=$(curl -s --max-time 15 https://api.ipify.org || true)
-  if [ "$ip" != "$OPERATOR_IP" ]; then
-    local m="your address is ${ip:-unknown}, not $OPERATOR_IP. Run setup from a fixed address; to change it, run $VM_CTL allow-my-ip and update config.env"
-    if [ -n "$DRY" ]; then echo "   WARNING: $m"; else die "$m"; fi
-  fi
-  x "$VM_CTL" start
-  # a nightly auto-shutdown would take the legacy system away mid-run (it did in run-2); close puts it back
-  x "$VM_CTL" shutdown-off
-  x "$VM_RUN" "$VM_RESET_CMD" 40
-  if [ -z "$DRY" ]; then
-    [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 "http://$VM_IP/")" = 200 ] || die "legacy app does not answer 200"
-    local chk; chk=$("$VM_RUN" "$VM_ERRLOG_CMD" 6)
-    echo "$chk" | grep -q 'errors=0' || die "legacy health figure is not 0 after reset: $chk"
-    "$VM_RUN" "$VM_MAIL_CLEAR_CMD" 3 >/dev/null
-    echo "   reset finished $(now); app answers 200; health figure 0; mailbox cleared" | tee "$OPS/vm-reset.txt"
+  if [ "$LEGACY_ENV" = container ]; then
+    say "5. legacy repositories and Docker (the builder starts the legacy application itself)"
+    # No VM: the builder starts the legacy application from LEGACY_ENV_REPO (a compose file and a
+    # composite action) on its own Docker, locally and in CI. Setup only checks what that needs.
+    local r h heads=""
+    for r in "$LEGACY_REPO" "$LEGACY_ENV_REPO"; do
+      h=$(GIT_TERMINAL_PROMPT=0 git ls-remote "https://github.com/$r" HEAD 2>/dev/null | cut -f1) || h=""
+      if [ -z "$h" ]; then
+        if [ -n "$DRY" ]; then echo "   WARNING: cannot reach $r (git ls-remote)"; continue; else die "cannot reach $r (git ls-remote)"; fi
+      fi
+      heads="$heads$r $h"$'\n'
+    done
+    if [ -n "$DRY" ]; then
+      printf '%s' "$heads" | sed 's/^/   head: /'
+      echo "   would record the heads in $OPS/legacy-heads.txt, and check that Docker answers for $ARM_USER"
+    else
+      { echo "   legacy heads at $(now):"; printf '%s' "$heads" | sed 's/^/     /'; } | tee "$OPS/legacy-heads.txt"
+      local dv; dv=$(sudo -iu "$ARM_USER" bash -lc 'docker version --format "docker {{.Server.Version}}"' 2>&1) \
+        || die "Docker does not answer for $ARM_USER: ${dv:-no output}. With LEGACY_ENV=container the builder starts the legacy application on its own Docker; make Docker answer for that user, then run setup again"
+      echo "   $dv answers for $ARM_USER"
+    fi
+  else
+    say "5. legacy VM start and reset (about 10 minutes)"
+    # This block was specific to one cloud VM and one remote-command tool. What is kept here is its
+    # shape; the commands themselves are yours to supply in config.env:
+    #   VM_CTL             a script taking: start | stop | shutdown-on | shutdown-off | allow-my-ip
+    #   VM_RUN             runs one command on the VM and prints its output:  $VM_RUN 'COMMAND' TIMEOUT_MIN
+    #   VM_RESET_CMD       on the VM: restore the legacy database and files to the seeded state
+    #   VM_ERRLOG_CMD      on the VM: print "errors=N", a legacy health figure that must be 0 after a reset
+    #   VM_MAIL_CLEAR_CMD  on the VM: empty the mail catcher
+    # The VM's firewall admits one address only, so setup first checks it is running from there.
+    local ip; ip=$(curl -s --max-time 15 https://api.ipify.org || true)
+    if [ "$ip" != "$OPERATOR_IP" ]; then
+      local m="your address is ${ip:-unknown}, not $OPERATOR_IP. Run setup from a fixed address; to change it, run $VM_CTL allow-my-ip and update config.env"
+      if [ -n "$DRY" ]; then echo "   WARNING: $m"; else die "$m"; fi
+    fi
+    x "$VM_CTL" start
+    # a nightly auto-shutdown would take the legacy system away mid-run (it did in run-2); close puts it back
+    x "$VM_CTL" shutdown-off
+    x "$VM_RUN" "$VM_RESET_CMD" 40
+    if [ -z "$DRY" ]; then
+      [ "$(curl -s -o /dev/null -w '%{http_code}' --max-time 30 "http://$VM_IP/")" = 200 ] || die "legacy app does not answer 200"
+      local chk; chk=$("$VM_RUN" "$VM_ERRLOG_CMD" 6)
+      echo "$chk" | grep -q 'errors=0' || die "legacy health figure is not 0 after reset: $chk"
+      "$VM_RUN" "$VM_MAIL_CLEAR_CMD" 3 >/dev/null
+      echo "   reset finished $(now); app answers 200; health figure 0; mailbox cleared" | tee "$OPS/vm-reset.txt"
+    fi
   fi
 
   say "6. brief"
@@ -407,11 +447,17 @@ do_setup() {
   # each `## NAME` section is the value of {{NAME}}. It fails, naming them, if any placeholder is left.
   local profile="$HERE/${PROJECT_PROFILE:-project.md}"
   [ -f "$profile" ] || die "missing $profile (the project profile; start from brief/project.example.md)"
+  # container mode: the URL is a setting; LEGACY_ENV_REPO, and LEGACY_MAIL_URL if set, win over the profile
+  local url extra=()
+  if [ "$LEGACY_ENV" = container ]; then
+    url="$LEGACY_URL"; extra=(LEGACY_ENV_REPO="$LEGACY_ENV_REPO")
+    [ -z "${LEGACY_MAIL_URL:-}" ] || extra+=(LEGACY_MAIL_URL="$LEGACY_MAIL_URL")
+  else url="http://$VM_IP"; fi
   fill_brief() { # BLOCK
     python3 -I "$HERE/fill_brief.py" "$HERE/$BRIEF_FILE" "$profile" "$1" \
       RUN="$RUN" OWNER="$OWNER" APP_REPO="$APP_NAME" NOTES_REPO="$NOTES_NAME" LEGACY_REPO="$LEGACY_REPO" \
-      ARM_USER="$ARM_USER" AGENTIC_WORKSPACES="$AW" LEGACY_URL="http://$VM_IP" \
-      AGENT_APP_LOGIN="$AGENT_APP_LOGIN" PARITY_RUNNER="$PARITY_RUNNER"
+      ARM_USER="$ARM_USER" AGENTIC_WORKSPACES="$AW" LEGACY_URL="$url" \
+      AGENT_APP_LOGIN="$AGENT_APP_LOGIN" PARITY_RUNNER="$PARITY_RUNNER" ${extra[@]+"${extra[@]}"}
   }
   fill_brief "CLAUDE.md" > "$OPS/CLAUDE.md" || die "could not fill the CLAUDE.md block of $BRIEF_FILE from $profile"
   [ -s "$OPS/CLAUDE.md" ] || die "$BRIEF_FILE has an empty CLAUDE.md block"
@@ -437,7 +483,7 @@ do_setup() {
     sudo mv "$PLUGIN_EXPORT" "$ARCH/$(basename "$PLUGIN_EXPORT").hidden"; echo "   plugin export hidden"
   fi
   local line own mode
-  line="EXPECTED_REPOS=\"$APP $NOTES $LEGACY_REPO\""
+  line="EXPECTED_REPOS=\"$APP $NOTES${INST_LEGACY:+ $INST_LEGACY}\""
   own=$(sudo stat -f '%u:%g' "$ARM_HOME/verify.sh"); mode=$(sudo stat -f '%Lp' "$ARM_HOME/verify.sh")
   sudo grep -q '^EXPECTED_REPOS=' "$ARM_HOME/verify.sh" || die "no EXPECTED_REPOS line in verify.sh"
   sudo sed -i '' "s|^EXPECTED_REPOS=.*|$line|" "$ARM_HOME/verify.sh"
@@ -616,7 +662,7 @@ do_close() {
   [ -f "$OPS/.launched" ] || die "$RUN has not been launched"
   if pgrep -u "$ARM_USER" -f 'claude.* -p ' >/dev/null 2>&1; then die "a session is still running"; fi
   if [ -z "$DRY" ]; then
-    printf 'This archives and clears the arm user state for %s and stops the VM. Type the run name to go on: ' "$RUN"
+    printf 'This archives and clears the arm user state for %s%s. Type the run name to go on: ' "$RUN" "$([ "$LEGACY_ENV" = server ] && echo ' and stops the VM')"
     read -r a; [ "$a" = "$RUN" ] || die "not confirmed"
     sudo -v
   fi
@@ -671,8 +717,12 @@ do_close() {
       && echo "   issue and pull request counts match" || echo "   WARNING: legacy issue or pull request counts differ"
   fi
 
-  say "4. App installation back to the legacy repository only"
-  if [ -n "$DRY" ]; then echo "   would set the installation to exactly: $LEGACY_REPO"; else set_installation "$LEGACY_REPO"; fi
+  if [ -n "$INST_LEGACY" ]; then say "4. App installation back to the legacy repository only"
+  else say "4. App installation emptied of this run's repositories"; fi
+  if [ -n "$DRY" ]; then echo "   would set the installation to exactly: ${INST_LEGACY:-(no repositories)}"
+  elif [ -n "$INST_LEGACY" ]; then set_installation "$INST_LEGACY"
+  # GitHub refuses to remove an installation's last repository (422): warn, and let close go on
+  else ( set_installation ) || echo "   WARNING: the installation still reaches this run's repositories (GitHub keeps at least one). Suspend the App's installation, or add one repository that is not of this run and remove the rest, at https://github.com/settings/installations/$INSTALL_ID"; fi
 
   say "5. web access audit"
   if [ -z "$DRY" ]; then
@@ -680,9 +730,14 @@ do_close() {
     echo "   $(wc -l < "$OPS/web-access.txt" | tr -d ' ') distinct web calls listed in $OPS/web-access.txt (read it for anything about the target application)"
   fi
 
-  say "6. stop the VM"
-  x "$VM_CTL" stop
-  x "$VM_CTL" shutdown-on
+  if [ "$LEGACY_ENV" = server ]; then
+    say "6. stop the VM"
+    x "$VM_CTL" stop
+    x "$VM_CTL" shutdown-on
+  else
+    say "6. legacy containers"
+    echo "   nothing to stop here: the builder ran the legacy application on its own Docker (docker ps as $ARM_USER shows what is left)"
+  fi
 
   say "7. summary for the run log"
   if [ -z "$DRY" ]; then

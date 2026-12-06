@@ -5,6 +5,12 @@ kind of observation that drove a change: a post-run check, a post-run review, an
 against what the agent did, the agent's own feedback, or the operator's experience at a gate.
 Versions 1 to 3 are not published; `brief.md` is version 4.
 
+## The legacy application is not always a VM (5 December 2026), not yet used in a run
+
+| Change | Evidence |
+|---|---|
+| Three sentences say "the legacy application" where they said "the VM" (one writer at a time, the rules of conduct given to subagents, the broken-environment list), so they hold when the builder runs the legacy application in Docker (`LEGACY_ENV="container"` in `operator/build.sh`) | Operator's decision to run small legacy applications that ship with a Docker environment; wording only, no rule changed |
+
 ## The second reviewer is skipped when unavailable (5 December 2026), not yet used in a run
 
 | Change | Evidence |

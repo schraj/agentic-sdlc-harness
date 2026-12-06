@@ -18,7 +18,9 @@ cannot read them.
 The brief (`CLAUDE.md`) and the session launcher are installed root-owned, so the agent can read and
 run them but not change them; setup records their hashes and close checks the brief's. The agent acts on
 GitHub as a GitHub App whose installation is set, at setup, to exactly three repositories: the
-run's application repository, its notes repository, and the legacy code, read-only in practice.
+run's application repository, its notes repository, and the legacy code, read-only in practice
+(two, without the legacy code, if that is a public repository the App reads uninstalled:
+`LEGACY_IN_INSTALLATION="no"`).
 
 **2. Gates are markers the driver resumes on.** Sessions are headless (`claude -p`). A session ends
 its turn with a fixed last line, and `build.sh` reads that line to decide what happens next:
@@ -56,6 +58,27 @@ continue past the design gate only on an approval that is newer than the last ch
 | `config.env.example` | Every machine- and target-specific value the scripts read, with a comment each |
 
 A run named `RUN` keeps its state in `operator/RUN/` (logs, session list, interventions, exports).
+
+## Where the legacy application runs
+
+`LEGACY_ENV` in `config.env` chooses one of two shapes:
+
+- **`server`** (the default, as in the runs so far): the legacy application runs on one cloud VM.
+  Setup step 5 checks the caller's address, starts the VM and resets it; the brief gets
+  `{{LEGACY_URL}}` as `http://$VM_IP`; with `AUTO=1` the driver stops the VM when the run is
+  complete, and `close` stops it.
+- **`container`**: the legacy application is small enough to ship as its source repository
+  (`LEGACY_REPO`) plus an environment repository (`LEGACY_ENV_REPO`) holding a Docker compose file
+  and a composite GitHub Action that start it. The builder starts it itself on its own Docker,
+  locally and in CI; there is no VM and no `VM_*` setting is read. Setup step 5 checks that both
+  repositories answer `git ls-remote`, records their head commits in `RUN/legacy-heads.txt`, and
+  stops unless Docker answers for the arm user. It starts nothing. The brief gets `{{LEGACY_URL}}`
+  from `LEGACY_URL`, and `{{LEGACY_ENV_REPO}}` (and `{{LEGACY_MAIL_URL}}` if `LEGACY_MAIL_URL` is
+  set) for the profile to use. `close` has nothing to stop.
+
+The legacy-untouched check (setup step 4, close step 3) runs in both. `APP_VISIBILITY="public"`
+creates the run's application repository public, for free GitHub Actions minutes; the notes
+repository is always private.
 
 ## To use them
 
@@ -104,12 +127,16 @@ A run named `RUN` keeps its state in `operator/RUN/` (logs, session list, interv
 - The arm user's `gh` wrapper (`ARM_GH_SHIM`) as installed. The App token tool is now in the
   repository (`../tools/gh_app_token.py`; point `APP_TOKEN_TOOL` at it), and its `shim` command
   writes such a wrapper.
-- The scripts that control and reset the legacy VM (`VM_CTL`, `VM_RUN` and the three commands).
+- The scripts that control and reset the legacy VM (`VM_CTL`, `VM_RUN` and the three commands;
+  `LEGACY_ENV="server"` only).
 
 ## Known limits
 
 - **Use a dedicated GitHub App.** `setup` and `close` set the App's installation to exactly the run's
-  repositories, removing every other repository from it.
+  repositories, removing every other repository from it. With `LEGACY_IN_INSTALLATION="no"`, `close`
+  tries to set it to no repositories, but GitHub refuses to remove an installation's last
+  repository: `close` then shows the settings page, and if the mismatch remains it warns and goes
+  on. Suspend the installation, or leave it one repository that is not of this run.
 - **`setup` installs a passwordless `sudo` rule** that lets the operator run the launcher as the arm
   user. `close` does not remove it.
 - `build.sh` refuses to run unless `ARM_HOME` and the workspace root are set and `ARM_USER` is not
