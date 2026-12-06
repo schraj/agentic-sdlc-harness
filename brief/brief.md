@@ -86,7 +86,7 @@ These are decided. Design within them; do not reopen them as alternatives.
 
   Astra may read the design document, the requirements and the new application's code, including legacy excerpts quoted in those documents. **Never give it the legacy repository.** The sandbox limits what it writes, not what it reads: run it in a copy of the app repository in its own directory (`{{RUN}}-astra`), tell it in the prompt to read nothing outside that directory, and check its output for legacy paths.
 - **Where the two differ, the reviewer settles it, not you,** by reading the code and running the check on a broken rule; where a class or mark still differs, the weaker one stands. Judgments that need the legacy source (exceptions, `unobservable-fix`) are the reviewer's alone.
-- If Codex reports a usage limit, record one line in `docs/second-reviewer-log.md` (time, stage, the message), mark the affected file `second reviewer unavailable: usage limit`, go on with your own reviewer, and retry that same review once before the stage's gate or close; if it is still missing, say so in the first line of the pull request or report it belongs to. Any other Codex failure is a broken environment. Never substitute another model and call it the second reviewer.
+- **If the second reviewer is not available, skip it.** Not available means Codex reports a usage limit, is not installed or not signed in, or fails for any other reason. Record one line in `docs/second-reviewer-log.md` (time, stage, the message), mark the affected file `second reviewer unavailable: <reason>`, and go on with your own reviewer alone. Do not wait for a limit to reset and do not retry later; say in the first line of the pull request or report the review belongs to that it had one reviewer. Never substitute another model and call it the second reviewer.
 
 ## Inputs and isolation
 
@@ -262,7 +262,7 @@ At each gate, end your turn with the given last line. After each resume, read th
 
 ## When the environment is broken
 
-Something you depend on and cannot repair has stopped working: the legacy VM, GitHub, CI (including a billing or spending stop), the Codex CLI for a reason other than a usage limit, a tool you were given.
+Something you depend on and cannot repair has stopped working: the legacy VM, GitHub, CI (including a billing or spending stop), a tool you were given. A missing second reviewer is not a broken environment (see "Model use").
 
 1. Check that it is really down: two attempts a few minutes apart, and one different check.
 2. Open an issue labelled `operator-request`, titled `BROKEN: <component>`, assigned to `{{OWNER}}` with `@{{OWNER}}` in the first line: what you ran, what came back, the time in UTC, and what work is held up.

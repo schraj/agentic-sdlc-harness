@@ -5,6 +5,12 @@ kind of observation that drove a change: a post-run check, a post-run review, an
 against what the agent did, the agent's own feedback, or the operator's experience at a gate.
 Versions 1 to 3 are not published; `brief.md` is version 4.
 
+## The second reviewer is skipped when unavailable (5 December 2026), not yet used in a run
+
+| Change | Evidence |
+|---|---|
+| When the second reviewer's CLI is at a usage limit, missing, not signed in or failing, the builder records it and goes on with one reviewer; it no longer retries before the gate, and no longer treats another failure as a broken environment | Run 4: the second reviewer's subscription limit is low; the builder set a one-hour timer for the limit to reset before a retry. Operator's decision: while the runs are for improving the process, a missing second reviewer must not cost time |
+
 ## CI tiers and a pipeline fast from the first commit (4 December 2026), not yet used in a run
 
 Added to version 4 after run 4's first figures and a speed-up of a finished whole-application suite. The text is
