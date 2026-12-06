@@ -17,6 +17,8 @@
 #                                 logged as review-design, apart from come-backs)
 #   ./build.sh ask    RUN "QUESTION"   ask the building agent one question; it is told to change nothing
 #   ./build.sh status RUN          sessions, how the last one ended, open questions, interventions
+#   ./build.sh snapshot RUN [LABEL]  save both repositories as they are now (also taken by itself at every gate)
+#   FROM=RUN1 AT=LABEL ./build.sh setup RUN2   a replay: RUN2 starts from RUN1's snapshot LABEL (see README.md)
 #   ./build.sh close  RUN          exports, archive, clear the arm user, legacy check, stop the VM (LEGACY_ENV=server)
 #   ./build.sh auth   -            store a Claude subscription token for the arm user (from `claude setup-token`)
 #
@@ -63,7 +65,7 @@ ghu()    { env -u GH_TOKEN gh "$@"; }   # always the operator's own login, never
 cmd="${1:-}"; RUN="${2:-}"
 [ "$cmd" = auth ] && RUN="${RUN:-auth}"
 [ "$RUN" = "-" ] && RUN=auth
-[ -n "$cmd" ] && [ -n "$RUN" ] || { sed -n '6,23p' "$0"; exit 2; }
+[ -n "$cmd" ] && [ -n "$RUN" ] || { sed -n '6,25p' "$0"; exit 2; }
 case "$RUN" in -*|*/*|.*|*[!a-z0-9-]*) die "bad run name: $RUN (lowercase letters, digits, hyphens)";; esac
 shift 2
 OPS="$HERE/$RUN"; LOGS="$OPS/logs"; IV="$OPS/interventions.tsv"
@@ -76,7 +78,15 @@ if [ "$cmd" = setup ] && [ ! -f "$OPS/run.env" ] && { [ -n "${BASE:-}" ] || [ -n
   { [ -n "${BASE:-}" ] && printf 'BASE_RUN=%s\nAPP_NAME=%s-app\nNOTES_NAME=%s-notes\n' "$BASE" "$BASE" "$BASE"
     [ -n "${BRIEF:-}" ] && printf 'BRIEF_FILE=%s\n' "$BRIEF"; true; } > "$OPS/run.env"
 fi
-BASE_RUN=""; APP_NAME="$RUN-app"; NOTES_NAME="$RUN-notes"; BRIEF_FILE="brief.md"
+# A replay starts a new run from a snapshot of another:  FROM=run-5 AT=03-design-answered ./build.sh setup run-5-r1
+if [ "$cmd" = setup ] && [ -n "${FROM:-}" ] && ! grep -q '^SNAP_FROM=' "$OPS/run.env" 2>/dev/null; then
+  case "$FROM" in *[!a-z0-9-]*) die "bad FROM run name";; esac
+  case "${AT:-}" in ''|*[!a-z0-9-]*) die "a replay needs AT=LABEL, one of: $(ls "$HERE/$FROM/snapshots" 2>/dev/null | paste -sd' ' -)";; esac
+  [ -f "$HERE/$FROM/snapshots/$AT/meta.json" ] || die "no snapshot $HERE/$FROM/snapshots/$AT; there are: $(ls "$HERE/$FROM/snapshots" 2>/dev/null | paste -sd' ' -)"
+  [ -z "${BASE:-}" ] || die "FROM (a replay) and BASE (a continuation) cannot be combined"
+  mkdir -p "$OPS"; printf 'SNAP_FROM=%s\nSNAP_AT=%s\n' "$FROM" "$AT" >> "$OPS/run.env"
+fi
+BASE_RUN=""; APP_NAME="$RUN-app"; NOTES_NAME="$RUN-notes"; BRIEF_FILE="brief.md"; SNAP_FROM=""; SNAP_AT=""
 AUTO_RESUME=""
 [ -f "$OPS/run.env" ] && . "$OPS/run.env"
 # AUTO=1 ./build.sh launch RUN : the operator is away from this computer. The script then watches
@@ -146,6 +156,30 @@ log_row() { # type trigger action template minutes ref
 next_session() { # prints the next two-digit session number
   local n; n=$(find "$LOGS" -name 'session-*.jsonl' 2>/dev/null | wc -l | tr -d ' ')
   printf '%02d' $((n + 1))
+}
+
+# A snapshot is both repositories (commits, items, open pull requests, labels, variables) and this
+# run's own records, as they stand. One is taken when a session stops at a gate (LABEL = the gate)
+# and one when the operator resumes from it (LABEL = gate-answered, so it holds his review or
+# answers). A failed snapshot never stops a run. SNAPSHOTS=0 in config.env switches them off.
+snap() { # LABEL
+  [ "${SNAPSHOTS:-1}" != 0 ] && [ -z "$DRY" ] || return 0
+  local n d; n=$(find "$LOGS" -name 'session-*.jsonl' 2>/dev/null | wc -l | tr -d ' ')
+  d="$OPS/snapshots/$(printf '%02d' "$n")-$1"
+  [ ! -e "$d" ] || d="$d-$(date -u +%H%M%S)"
+  echo "$(now)  snapshot $(basename "$d")"
+  if python3 -I "$HERE/snapshot.py" save "$d" "$APP" "$NOTES"; then
+    mkdir -p "$d/ops/closing-review"
+    cp "$OPS"/{sessions.tsv,interventions.tsv,CLAUDE.md,launch-prompt.txt,run.env} "$d/ops/" 2>/dev/null || true
+    find "$OPS/closing-review" -maxdepth 1 -type f -exec cp {} "$d/ops/closing-review/" \; 2>/dev/null || true
+  else echo "   WARNING: the snapshot failed; the run goes on without it"; /bin/rm -rf "$d"; fi
+}
+snap_kind() { local k="${SNAP_AT#*-}"; printf '%s' "${k%-answered}"; }   # 03-design-answered -> design
+replay_preamble() {
+  cat <<EOF
+This run starts from a snapshot of an earlier run, $SNAP_FROM, taken at "$SNAP_AT". Everything up to that point is done and is in the two repositories, $APP and $NOTES, which are copies of the earlier run's. Commits, branches, open pull requests and items were carried over, and every number means what it meant there. A closed or merged pull request appears as a closed item with the same number; its commits are in the history. CI history was not carried over. You have no memory of the earlier work: before anything else, read CLAUDE.md and the run's own records in the two repositories until you know exactly where the run stands. Where a document or a link names the earlier run's repositories, use the copies; never write to the earlier ones. Then go on from here:
+
+EOF
 }
 
 # usage measurement and cap handling withheld
@@ -227,6 +261,7 @@ follow() { # act on how the last session ended, until a person is needed or the 
   while :; do
     case "${KIND:-unknown}" in
       complete)
+        [ -f "$OPS/.feedback-asked" ] || snap complete
         # the agent's own feedback, asked once, in a session that may change nothing (saved in asks.md)
         if [ -z "$DRY" ] && [ ! -f "$OPS/.feedback-asked" ]; then
           touch "$OPS/.feedback-asked"
@@ -243,32 +278,36 @@ follow() { # act on how the last session ended, until a person is needed or the 
         notify "Architecture description is ready for you: $DETAIL"
         echo "Read it, decide, label or comment on the pull request, then: ./build.sh resume $RUN architecture <minutes>"; return 0;;
       briefing)
+        snap briefing
         notify "The domain briefing is ready for your review: $DETAIL"
         if [ -n "$AUTO_RESUME" ]; then
           wait_design "${DETAIL#WAITING-FOR-BRIEFING-REVIEW: }" "$(now)"
           log_row review-briefing "briefing reviewed (seen on GitHub)" "auto resume" briefing 0 "minutes not recorded"
-          run_session resume "$M_BRIEFING"; continue
+          snap briefing-answered; run_session resume "$M_BRIEFING"; continue
         fi
         echo "Read it with the legacy application open, comment, then Approve or Request changes on the pull request, then: ./build.sh resume $RUN briefing <minutes>"; return 0;;
       closing)
+        snap closing
         notify "The build is ready for the closing reviews: $DETAIL"
         if [ -n "$AUTO_RESUME" ] && [ -x "$HERE/closing-review.sh" ]; then
           if "$HERE/closing-review.sh" "$RUN"; then
             log_row closing-review "closing reviews ran and filed their findings" "auto resume" closing 0
-            run_session resume "$M_CLOSING"; continue
+            snap closing-answered; run_session resume "$M_CLOSING"; continue
           fi
           echo "   WARNING: closing-review.sh failed; run it by hand"
         fi
         echo "Run the closing reviews (./closing-review.sh $RUN), check the findings were filed, then: ./build.sh resume $RUN closing <minutes>"; return 0;;
       design)
+        snap design
         notify "The system design document is ready for your review: $DETAIL"
         if [ -n "$AUTO_RESUME" ]; then
           wait_design "${DETAIL#WAITING-FOR-DESIGN-REVIEW: }" "$(now)"
           log_row review-design "design document reviewed (seen on GitHub)" "auto resume" design 0 "minutes not recorded"
-          run_session resume "$M_DESIGN"; continue
+          snap design-answered; run_session resume "$M_DESIGN"; continue
         fi
         echo "Review it on the pull request (line comments, then Approve or Request changes), then: ./build.sh resume $RUN design <minutes>"; return 0;;
       answers)
+        snap answers
         notify "The build is finished except for your answers: $DETAIL"
         if [ -n "$AUTO_RESUME" ]; then
           # v4 briefs name one answers-round issue in the marker; he comments there when he has finished.
@@ -276,7 +315,7 @@ follow() { # act on how the last session ended, until a person is needed or the 
           # shellcheck disable=SC2046
           wait_answers "$(now)" $(printf '%s\n' "$DETAIL" | grep -oE 'https://github\.com/[^ ,;]+/issues/[0-9]+')
           log_row answers-round "his comment on the answers-round item (or on every open question item)" "auto resume" answers 0 "minutes not recorded"
-          run_session resume "$M_ANSWERS"; continue
+          snap answers-answered; run_session resume "$M_ANSWERS"; continue
         fi
         echo "Answer the items marked for you in docs/owner-decisions.md (and any operator request), comment on the answers-round item, then: ./build.sh resume $RUN answers <minutes>"; return 0;;
       bgstop)
@@ -376,6 +415,20 @@ do_setup() {
     echo "   would set the installation to exactly: $APP $NOTES${INST_LEGACY:+ $INST_LEGACY}"
     echo "   it has now: $(installation_repos | paste -sd' ' - || echo 'could not read it')"
   else set_installation "$APP" "$NOTES" ${INST_LEGACY:+"$INST_LEGACY"}; fi
+
+  if [ -n "$SNAP_FROM" ]; then
+    say "2b. restore snapshot $SNAP_AT of $SNAP_FROM into the new repositories"
+    local sd="$HERE/$SNAP_FROM/snapshots/$SNAP_AT"
+    if [ -n "$DRY" ]; then echo "   would create $(python3 -I "$HERE/snapshot.py" plan "$sd" app | wc -l | tr -d ' ') items in $APP and $(python3 -I "$HERE/snapshot.py" plan "$sd" notes | wc -l | tr -d ' ') in $NOTES, after pushing their branches"
+    elif [ -f "$OPS/.restored" ]; then echo "   already restored"
+    else
+      APP_TOKEN_TOOL="$APP_TOKEN_TOOL" python3 -I "$HERE/snapshot.py" restore "$sd" "$APP" "$NOTES" \
+        --owner "$OWNER" --agent "$AGENT_APP_LOGIN" --comments "${SNAPSHOT_COMMENTS:-all}" \
+        || die "the restore failed part-way. Delete $APP and $NOTES and run setup again: numbers only match in empty repositories"
+      [ ! -d "$sd/ops/closing-review" ] || { mkdir -p "$OPS/closing-review"; cp "$sd/ops/closing-review/"* "$OPS/closing-review/" 2>/dev/null || true; }
+      touch "$OPS/.restored"
+    fi
+  fi
 
   say "3. repository variables"
   for r in "$APP" "$NOTES"; do
@@ -528,11 +581,18 @@ json.dump(d, open(p, "w"), indent=2)' "$ARM_HOME/.claude/settings.json"
   sudo install -o root -g wheel -m 644 "$OPS/CLAUDE.md" "$AW/$RUN/CLAUDE.md"
   sudo shasum -a 256 "$AW/$RUN/CLAUDE.md" | tee "$OPS/claude-md.sha256"
   sudo rm -rf "$AW/$RUN/.claude"
-  if [ -n "$BASE_RUN" ]; then
+  local sk=""
+  if [ -n "$SNAP_FROM" ]; then   # a replay: the skills as the snapshot has them, if the run had committed them yet
+    sk=$(mktemp -d); ghu repo clone "$APP" "$sk/app" -- --quiet --depth 1 2>/dev/null || true
+    [ -d "$sk/app/.claude/skills" ] || { /bin/rm -rf "$sk"; sk=""; }
+  fi
+  if [ -n "$BASE_RUN" ] || [ -n "$sk" ]; then
     # the skills as the earlier run left them, from its app repository's main
-    local sk; sk=$(mktemp -d)
-    ghu repo clone "$APP" "$sk/app" -- --quiet --depth 1 || die "cannot clone $APP"
-    [ -d "$sk/app/.claude/skills" ] || die "$APP has no .claude/skills on main"
+    if [ -z "$sk" ]; then
+      sk=$(mktemp -d)
+      ghu repo clone "$APP" "$sk/app" -- --quiet --depth 1 || die "cannot clone $APP"
+      [ -d "$sk/app/.claude/skills" ] || die "$APP has no .claude/skills on main"
+    fi
     sudo cp -R "$sk/app/.claude" "$AW/$RUN/.claude"
     echo "skills seeded from: $APP@$(git -C "$sk/app" rev-parse HEAD) (.claude/ on main)" | tee "$OPS/seed-source.txt"
     /bin/rm -rf "$sk"
@@ -573,6 +633,19 @@ do_launch() {
   [ ! -f "$OPS/.launched" ] || die "$RUN was already launched; use: ./build.sh resume $RUN continue"
   sudo -v
   login_ok || die "the arm user is not logged in to Claude. Run: ./build.sh auth -"
+  if [ -n "$SNAP_FROM" ]; then
+    local k m; k=$(snap_kind)
+    case "$SNAP_AT" in
+      *-answered) ;;
+      *-briefing|*-design|*-closing|*-answers) die "snapshot $SNAP_AT is the $k gate before the operator acted. Do what that gate asks of you on $APP, then: ./build.sh resume $RUN $k <minutes>";;
+    esac
+    case "$k" in briefing) m="$M_BRIEFING";; design) m="$M_DESIGN";; closing) m="$M_CLOSING";; answers) m="$M_ANSWERS";;
+      *) m="$M_CONTINUE";; esac
+    touch "$OPS/.launched"
+    SESSION="$(next_session)"; log_row replay "$SNAP_FROM at $SNAP_AT" "first session" "$k" 0
+    run_session first "$(replay_preamble)$m"
+    follow; return 0
+  fi
   touch "$OPS/.launched"
   SESSION="$(next_session)"; log_row launch "" "first session" launch-prompt 0
   run_session first "$(cat "$OPS/launch-prompt.txt")"
@@ -580,7 +653,12 @@ do_launch() {
 }
 
 do_resume() {
-  [ -f "$OPS/.launched" ] || die "$RUN has not been launched"
+  local mode=resume pre=""
+  if [ -n "$SNAP_FROM" ] && [ ! -f "$OPS/.launched" ]; then   # a replay whose first session is this resume
+    [ -f "$OPS/.ready" ] || die "$RUN is not set up (./build.sh setup $RUN)"
+    mode=first; pre="$(replay_preamble)"
+  fi
+  [ -f "$OPS/.launched" ] || [ "$mode" = first ] || die "$RUN has not been launched"
   if pgrep -u "$ARM_USER" -f 'claude.* -p ' >/dev/null 2>&1; then die "a session is still running"; fi
   local kind="${1:-}" mins="${2:-}" msg type trig
   case "$kind" in
@@ -599,7 +677,9 @@ do_resume() {
   if [ -z "$mins" ]; then printf 'Minutes you spent on this (reading, deciding, answering): '; read -r mins; fi
   case "$mins" in ''|*[!0-9.]*) die "minutes must be a number";; esac
   SESSION="$(next_session)"; log_row "$type" "$trig" "resumed" "$kind" "$mins"
-  run_session resume "$msg"
+  case "$kind" in briefing|design|closing|answers) snap "$kind-answered";; esac
+  [ "$mode" = resume ] || { touch "$OPS/.launched"; log_row replay "$SNAP_FROM at $SNAP_AT" "first session" "$kind" 0; }
+  run_session "$mode" "$pre$msg"
   follow
 }
 
@@ -752,6 +832,7 @@ case "$cmd" in
   resume) do_resume "$@";;
   ask)    do_ask "$@";;
   status) do_status;;
+  snapshot) case "${1:-manual}" in *[!a-z0-9-]*) die "bad label";; esac; snap "${1:-manual}";;
   close)  do_close;;
   *) die "unknown command: $cmd";;
 esac

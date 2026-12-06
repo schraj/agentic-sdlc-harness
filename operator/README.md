@@ -54,6 +54,7 @@ continue past the design gate only on an approval that is newer than the last ch
 | `launch-build.sh` | Starts one headless session as the arm user. Installed root-owned in the arm user's home by `setup` |
 | `closing-review.sh` | The closing reviews at the closing-review gate (see `../review/README.md`). The reviewers' rubric and prompts are not included |
 | `after-close.sh` | Two repairs after a close: put a closed run's session back so the agent can still be asked a question, and archive its workspaces |
+| `snapshot.py` | Saves both repositories at a gate and restores them into a new run's empty repositories (see "Snapshots and replays"). Standard library only |
 | `fill_brief.py` | Fills one marked block of the brief from the project profile and the values `build.sh` passes it. Standard library only |
 | `config.env.example` | Every machine- and target-specific value the scripts read, with a comment each |
 
@@ -79,6 +80,58 @@ A run named `RUN` keeps its state in `operator/RUN/` (logs, session list, interv
 The legacy-untouched check (setup step 4, close step 3) runs in both. `APP_VISIBILITY="public"`
 creates the run's application repository public, for free GitHub Actions minutes; the notes
 repository is always private.
+
+## Snapshots and replays
+
+A full run is a slow way to test a change to one stage. So `build.sh` saves a **snapshot** whenever
+a session stops at a gate, and again when the operator resumes from it, in
+`operator/RUN/snapshots/`:
+
+| Label | Taken | Holds |
+|---|---|---|
+| `NN-briefing`, `NN-design`, `NN-closing`, `NN-answers` | when session NN stops at that gate | the run as the agent left it |
+| `NN-briefing-answered`, `NN-design-answered`, ... | when the operator resumes | the same, with his review, the filed findings or his answers |
+| `NN-complete` | when the run reports it is complete | the finished run |
+| `NN-LABEL` | by `./build.sh snapshot RUN LABEL`, between sessions | whatever is there |
+
+A snapshot is, for each of the two repositories, a git bundle of every ref, every item and pull
+request with its comments, the reviews on open pull requests, labels and variables; and the run's
+own records (session list, interventions, the filled brief, the closing reviews' result files).
+
+A **replay** is a new run that starts from a snapshot:
+
+```
+FROM=run-5 AT=03-design-answered ./build.sh setup run-5-r1
+./build.sh launch run-5-r1
+```
+
+`setup` creates `run-5-r1-app` and `run-5-r1-notes`, pushes the branches and tags, and re-creates
+the items in number order, so every number means what it meant in `run-5`. `launch` starts a fresh
+session that is told it is picking up a run from a snapshot, then given the same message the gate
+would have given. From a snapshot without `-answered`, do what the gate asks of you on the new
+repository (review the pull request, or run `closing-review.sh run-5-r1`) and use `resume` instead
+of `launch`. Change what you are testing (the brief, a skill in the seed, `BUILD_MODEL`, a reviewer
+prompt) between `setup`'s snapshot and the launch, as you would for any run.
+
+What to keep in mind:
+
+- **Compare a replay with a replay.** A replayed stage starts in a fresh session with no memory of
+  the stages before it; the original run's stage did not. To test a change, replay the same
+  snapshot once unchanged and once changed.
+- A stage tested alone does not show its effect on later stages. Confirm a change with a full run.
+- Closed and merged pull requests come back as closed items with the same number; GitHub cannot
+  re-create them. CI history, timestamps, branch protection and secrets are not carried over.
+  Pushing the branches starts whatever workflows the repository runs on a push.
+- Each item is written by its original author where that is the operator or the agent's App, so
+  the operator can still review a pull request the agent opened.
+- GitHub limits writes to about 500 an hour. A snapshot with a few hundred items restores slowly;
+  `SNAPSHOT_COMMENTS=open` (or `none`) in `config.env` carries comments for open items only.
+- A restore that fails part-way leaves numbers out of step: delete the two new repositories and
+  run `setup` again.
+- There is no gate between the scaffold and the first work item, so there is no snapshot there
+  unless the brief adds a stop.
+- **Not yet run end to end.** Saving has been run against a real pair of repositories; restoring
+  has only been run against a stand-in for GitHub.
 
 ## To use them
 
