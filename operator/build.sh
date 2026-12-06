@@ -457,7 +457,7 @@ do_setup() {
     python3 -I "$HERE/fill_brief.py" "$HERE/$BRIEF_FILE" "$profile" "$1" \
       RUN="$RUN" OWNER="$OWNER" APP_REPO="$APP_NAME" NOTES_REPO="$NOTES_NAME" LEGACY_REPO="$LEGACY_REPO" \
       ARM_USER="$ARM_USER" AGENTIC_WORKSPACES="$AW" LEGACY_URL="$url" \
-      AGENT_APP_LOGIN="$AGENT_APP_LOGIN" PARITY_RUNNER="$PARITY_RUNNER" ${extra[@]+"${extra[@]}"}
+      AGENT_APP_LOGIN="$AGENT_APP_LOGIN" PARITY_RUNNER="$PARITY_RUNNER" APP_VISIBILITY="$APP_VISIBILITY" ${extra[@]+"${extra[@]}"}
   }
   fill_brief "CLAUDE.md" > "$OPS/CLAUDE.md" || die "could not fill the CLAUDE.md block of $BRIEF_FILE from $profile"
   [ -s "$OPS/CLAUDE.md" ] || die "$BRIEF_FILE has an empty CLAUDE.md block"

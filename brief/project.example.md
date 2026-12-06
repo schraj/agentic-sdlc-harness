@@ -135,6 +135,14 @@ _Used by OTHER_ROLE_SIGN_INS above: the sign-on stand-in's URL pattern._
 _Used by OTHER_ROLE_SIGN_INS above: the test users, one per role._
 <user names>
 
+## LEGACY_INSTANCE
+_What the interactive legacy instance is, who starts and resets it, and what the agent may do to it. Where the agent runs legacy itself in Docker, say how to start it (the value may use `{{LEGACY_ENV_REPO}}`)._
+**The VM is one mutable machine shared by all your agents.** No other run uses it during this one. The operator resets it before the run. You cannot reset, restart or log into it.
+
+## LEGACY_RESET
+_What the agent does when the instance needs its seeded state back._
+If you need the VM reset, open an `operator-request`.
+
 ## SEEDED_RECORDS
 _The seeded data that must never be changed or deleted._
 <the seeded records>

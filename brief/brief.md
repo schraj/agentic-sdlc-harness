@@ -12,7 +12,8 @@ written `{{LIKE_THIS}}`. Setup fills them from two places and stops if any is le
 
 - **`config.env`** gives the values that belong to the operator's machine and GitHub account:
   `{{RUN}}`, `{{OWNER}}`, `{{APP_REPO}}`, `{{NOTES_REPO}}`, `{{LEGACY_REPO}}`, `{{ARM_USER}}`,
-  `{{AGENTIC_WORKSPACES}}`, `{{LEGACY_URL}}`, `{{AGENT_APP_LOGIN}}`, `{{PARITY_RUNNER}}`.
+  `{{AGENTIC_WORKSPACES}}`, `{{LEGACY_URL}}`, `{{AGENT_APP_LOGIN}}`, `{{PARITY_RUNNER}}`,
+  `{{APP_VISIBILITY}}`.
 - **A project profile** gives the rest: what the target is, what this run builds and why, the stack,
   the owner's priorities, and the test environment. [`project.example.md`](project.example.md) is the
   profile of the process-check run (one feature, end to end); copy it and change the values.
@@ -44,7 +45,7 @@ A person, the operator, reviews at the gates and may answer an item at any time.
 
 ## Scope
 
-- **Legacy code:** private repo `{{LEGACY_REPO}}`, a copy of the legacy project's code at commit `{{LEGACY_COMMIT}}`. {{TARGET_DESCRIPTION}}
+- **Legacy code:** the repo `{{LEGACY_REPO}}`, a copy of the legacy project's code at commit `{{LEGACY_COMMIT}}`. {{TARGET_DESCRIPTION}}
 - **In scope:** `{{IN_SCOPE_PROJECT}}/` and the projects it depends on.
 - **Out of scope:** {{OUT_OF_SCOPE_TREES}}; migrating data from the legacy database; deploying to any server.
 - **Analyze** all of the in-scope code. The knowledge base and the requirements cover every kind of user.
@@ -107,11 +108,11 @@ Forbidden: the live site (`{{LIVE_SITE_HOST}}`) and any copy, cache, archive or 
 - **Legacy application (interactive),** reachable from this machine only:
   - App: `{{LEGACY_URL}}/`. A seeded {{PRIMARY_USER}}: `{{SEEDED_ACCOUNT_SIGN_IN}}` on `{{SIGN_IN_PATH}}`. Mail catcher: `{{LEGACY_MAIL_URL}}` (it keeps the last 100 messages).
   - {{OTHER_ROLE_SIGN_INS}}
-  - **The VM is one mutable machine shared by all your agents.** No other run uses it during this one. The operator resets it before the run. You cannot reset, restart or log into it. Rules of conduct:
+  - {{LEGACY_INSTANCE}} Rules of conduct:
     - Never change or delete the seeded data ({{SEEDED_RECORDS}}, the seeded accounts).
     - Everything a spec or a walkthrough creates carries a name prefix that starts with `{{RUN}}-` and is unique to the agent that created it, and a spec reads back only its own prefix.
     - **One writer at a time.** Do not run two agents that create data on the legacy application at once.
-    - Keep the records this run creates under {{RECORD_CEILING}}. If you need the VM reset, open an `operator-request`.
+    - Keep the records this run creates under {{RECORD_CEILING}}. {{LEGACY_RESET}}
   - **Legacy pages reach hosts other than the application; block them** in every browser you launch (a resolver rule at launch and a failing check in the test fixture), from the first spec.
 - **Legacy application in CI:** the composite action `{{LEGACY_ENV_ACTION}}` builds, seeds and starts legacy on a GitHub-hosted `{{PARITY_RUNNER}}` runner for later steps in the same job. Outputs and timing: {{LEGACY_ENV_OUTPUTS}}. The users are the same. Each job gets a fresh instance. Known problems and their workarounds: {{CI_WORKAROUNDS}}. A job that still fails for one of these reasons is an **infrastructure failure**, not a test result: on a pull request, run it again; on the schedule, record it and let the next scheduled run decide. It does not stop merging, does not count toward the three-failures rule, and is not a retry in the sense of stage 7.
 - **New application CI:** GitHub Actions in `{{OWNER}}/{{APP_REPO}}`, on GitHub-hosted runners. Nothing is deployed.
@@ -119,7 +120,7 @@ Forbidden: the live site (`{{LIVE_SITE_HOST}}`) and any copy, cache, archive or 
 ## GitHub
 
 - **Identity:** `{{AGENT_APP_LOGIN}}`, a GitHub App, already configured for `gh` and `git`. Do not change credential configuration or look for other credentials.
-- **Reach:** `{{OWNER}}/{{APP_REPO}}` (code, CI, issue tracker) and `{{OWNER}}/{{NOTES_REPO}}` (knowledge base), both private and empty at the start, plus `{{LEGACY_REPO}}`, which you only read. The first commit goes straight to `main`; everything after it goes through a pull request.
+- **Reach:** `{{OWNER}}/{{APP_REPO}}` (code, CI, issue tracker; {{APP_VISIBILITY}}) and `{{OWNER}}/{{NOTES_REPO}}` (knowledge base; private), both empty at the start, plus `{{LEGACY_REPO}}`, which you only read. Anyone can read a public repository: put no credential, token or personal detail in a commit, an issue, a pull request or a workflow log. The first commit goes straight to `main`; everything after it goes through a pull request.
 - **The App can** push branches, open and merge pull requests, write issues, comments and labels, push workflows, set repo variables, and read Actions runs. `AGENT_LOGINS` and `PARITY_RUNNER={{PARITY_RUNNER}}` are set.
 - **The App cannot** re-run a failed job or dispatch a workflow: to run CI again, push a commit; to run a labelled job again, remove and re-add its label. It cannot create or delete repos or change secrets, branch protection, collaborators or visibility. For any of these, or anything else that needs the operator's hands, open an issue labelled `operator-request` stating exactly what is needed. He is notified of each one; carry on meanwhile.
 - **Never force-push or rebase a branch that a review has been submitted on,** and never rewrite `main`. Add commits.

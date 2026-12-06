@@ -10,6 +10,8 @@ Versions 1 to 3 are not published; `brief.md` is version 4.
 | Change | Evidence |
 |---|---|
 | Three sentences say "the legacy application" where they said "the VM" (one writer at a time, the rules of conduct given to subagents, the broken-environment list), so they hold when the builder runs the legacy application in Docker (`LEGACY_ENV="container"` in `operator/build.sh`) | Operator's decision to run small legacy applications that ship with a Docker environment; wording only, no rule changed |
+| What the interactive legacy instance is and how it is reset moved to the profile (`LEGACY_INSTANCE`, `LEGACY_RESET`); the example profile holds the earlier text word for word | The earlier sentences ("the operator resets it", "you cannot reset, restart or log into it", "open an `operator-request`") are false when the builder runs legacy in its own container |
+| The application repository's visibility is stated (`{{APP_VISIBILITY}}`, from the operator's settings), with one sentence on what must not go into a public repository; the legacy repository is no longer called private | Operator's decision to make run repositories public so that hosted CI is free; "both private" was no longer always true |
 
 ## The second reviewer is skipped when unavailable (5 December 2026), not yet used in a run
 
