@@ -60,8 +60,8 @@ case "$APP_VISIBILITY" in private|public) ;; *) die "config.env: APP_VISIBILITY 
 # than the builder's. REVIEWER_APP_LOGIN="" means the run has one identity, as before.
 REVIEWER_APP_LOGIN="${REVIEWER_APP_LOGIN:-}"
 if [ -n "$REVIEWER_APP_LOGIN" ]; then
-  [ -n "${REVIEWER_INSTALL_ID:-}" ] && [ -f "${REVIEWER_APP_CONFIG:-}" ] && [ -n "${ARM_APP_TOKEN_TOOL:-}" ] \
-    || die "config.env: REVIEWER_APP_LOGIN needs REVIEWER_INSTALL_ID, REVIEWER_APP_CONFIG (a file) and ARM_APP_TOKEN_TOOL"
+  [ -n "${REVIEWER_INSTALL_ID:-}" ] && [ -f "${REVIEWER_APP_CONFIG:-}" ] \
+    || die "config.env: REVIEWER_APP_LOGIN needs REVIEWER_INSTALL_ID and REVIEWER_APP_CONFIG (a file)"
 fi
 REVIEWER_DIR="$ARM_HOME/.config/agentic-reviewer"; REVIEWER_GH="$(dirname "$ARM_GH_SHIM")/gh-reviewer"
 now()    { date -u +%FT%TZ; }
@@ -137,7 +137,7 @@ PY
 install_launcher() { # the launcher with its settings filled in from config.env, root-owned in the arm user's home
   local tmp; tmp=$(mktemp)
   sed -e "s|@BUILD_MODEL@|$BUILD_MODEL|" -e "s|@AGENTIC_WORKSPACES@|$AW|" -e "s|@ARM_TOKEN_FILE@|$ARM_TOKEN_FILE|" \
-    "$HERE/launch-build.sh" > "$tmp"
+    ${LAUNCH_EXTRA:+-e "/^# @LAUNCH_EXTRA@\$/r $LAUNCH_EXTRA"} "$HERE/launch-build.sh" > "$tmp"
   sudo install -o root -g wheel -m 755 "$tmp" "$LAUNCH"; rm -f "$tmp"
 }
 
@@ -260,13 +260,21 @@ run_session() { # MODE(first|resume) MESSAGE ; sets SESSION, KIND, DETAIL
       || { grep -q 'password is required' "$LOGS/session-$SESSION.stderr" 2>/dev/null && printf '%s' "$msg" | sudo -iu "$ARM_USER" "$LAUNCH" "$RUN" "$mode" 2>"$LOGS/session-$SESSION.stderr"; } \
       || true; } > "$LOGS/session-$SESSION.jsonl"
   IFS=$'\t' read -r KIND DETAIL < <(classify "$LOGS/session-$SESSION.jsonl" "$LOGS/session-$SESSION.stderr") || true
+  if declare -F classify_local >/dev/null; then   # local.sh may know endings this script does not
+    local alt; alt=$(classify_local "$LOGS/session-$SESSION.jsonl" "$LOGS/session-$SESSION.stderr") || alt=""
+    [ -z "$alt" ] || IFS=$'\t' read -r KIND DETAIL <<< "$alt"
+  fi
   echo "$(now)  session $SESSION ended: ${KIND:-unknown}  ${DETAIL:-}"
   printf '%s\t%s\t%s\t%s\n' "$(now)" "$SESSION" "${KIND:-unknown}" "${DETAIL:-}" >> "$OPS/sessions.tsv"
 }
 
 follow() { # act on how the last session ended, until a person is needed or the run is over
-  local stalls=0
+  local stalls=0 rc
   while :; do
+    if declare -F follow_local >/dev/null; then   # local.sh: 0 = handled, follow on; 2 = stop following; 1 = not its case
+      rc=0; follow_local || rc=$?
+      case "$rc" in 0) continue;; 2) return 0;; esac
+    fi
     case "${KIND:-unknown}" in
       complete)
         [ -f "$OPS/.feedback-asked" ] || snap complete
@@ -407,6 +415,10 @@ reviewer_installation() { # set the reviewer App's installation to exactly the a
 # What the builder is told is in the brief; reviewer_uses below counts what it did.
 install_reviewer() {
   local real; real=$(command -v gh) || die "gh not found"
+  # the token tool at a path the arm user can read: as set, or the one its own gh shim already calls
+  local tool="${ARM_APP_TOKEN_TOOL:-}"
+  [ -n "$tool" ] || tool=$(sudo grep -oE "[^ '\"\$(]+gh_app_token\.py" "$ARM_GH_SHIM" | head -1) || tool=""
+  [ -n "$tool" ] || die "set ARM_APP_TOKEN_TOOL in config.env: gh_app_token.py at a path $ARM_USER can read"
   sudo -u "$ARM_USER" mkdir -p "$REVIEWER_DIR/cache"; sudo chmod 700 "$REVIEWER_DIR"
   python3 -I -c '
 import json, os, sys
@@ -421,7 +433,7 @@ json.dump({"app_id": str(c["app_id"]), "installation_id": sys.argv[3], "key": d 
   local tmp; tmp=$(mktemp)
   { echo '#!/bin/sh'
     echo "# gh as the reviewer's GitHub App ($REVIEWER_APP_LOGIN). For the reviewer subagent only."
-    echo "GH_TOKEN=\"\$(AGENTIC_APP_CONFIG='$REVIEWER_DIR/app.json' AGENTIC_APP_CACHE='$REVIEWER_DIR/cache' python3 '$ARM_APP_TOKEN_TOOL' token)\" || exit 1"
+    echo "GH_TOKEN=\"\$(AGENTIC_APP_CONFIG='$REVIEWER_DIR/app.json' AGENTIC_APP_CACHE='$REVIEWER_DIR/cache' python3 '$tool' token)\" || exit 1"
     echo 'export GH_TOKEN'
     echo "exec '$real' \"\$@\""; } > "$tmp"
   sudo install -o root -g wheel -m 755 "$tmp" "$REVIEWER_GH"; rm -f "$tmp"
@@ -707,11 +719,13 @@ do_launch() {
     case "$k" in briefing) m="$M_BRIEFING";; design) m="$M_DESIGN";; closing) m="$M_CLOSING";; answers) m="$M_ANSWERS";;
       *) m="$M_CONTINUE";; esac
     touch "$OPS/.launched"
+    hook session_start_local
     SESSION="$(next_session)"; log_row replay "$SNAP_FROM at $SNAP_AT" "first session" "$k" 0
     run_session first "$(replay_preamble)$m"
     follow; return 0
   fi
   touch "$OPS/.launched"
+  hook session_start_local
   SESSION="$(next_session)"; log_row launch "" "first session" launch-prompt 0
   run_session first "$(cat "$OPS/launch-prompt.txt")"
   follow
@@ -741,6 +755,7 @@ do_resume() {
   esac
   if [ -z "$mins" ]; then printf 'Minutes you spent on this (reading, deciding, answering): '; read -r mins; fi
   case "$mins" in ''|*[!0-9.]*) die "minutes must be a number";; esac
+  hook session_start_local
   SESSION="$(next_session)"; log_row "$type" "$trig" "resumed" "$kind" "$mins"
   case "$kind" in briefing|design|closing|answers) snap "$kind-answered";; esac
   [ "$mode" = resume ] || { touch "$OPS/.launched"; log_row replay "$SNAP_FROM at $SNAP_AT" "first session" "$kind" 0; }
@@ -800,6 +815,7 @@ do_status() {
   echo "open questions for the business (label req:question): $(ghu issue list -R "$APP" --label req:question --state open -L 1000 --json number --jq length 2>/dev/null || echo '?')"
   echo "open operator requests: $(ghu issue list -R "$APP" --label operator-request --state open --json number --jq length 2>/dev/null || echo '?')"
   [ -z "$REVIEWER_APP_LOGIN" ] || echo "gh-reviewer run by the main session itself (should be 0): $(reviewer_uses)"
+  hook status_local
   echo; echo "interventions (count and your minutes, by type):"
   [ -f "$IV" ] && awk -F'\t' 'NR>1{n[$4]++; m[$4]+=$8} END{for(t in n) printf "  %-22s %3d  %6.1f min\n", t, n[t], m[t]}' "$IV" | sort
 }
@@ -812,6 +828,7 @@ do_close() {
     read -r a; [ "$a" = "$RUN" ] || die "not confirmed"
     sudo -v
   fi
+  hook close_local   # before anything is archived or cleared
   say "1. archive the arm user's Claude state and workspaces"
   # Readable copy of the Beads ledger (the database itself is in the workspace archive below).
   local ws
@@ -896,6 +913,17 @@ do_close() {
     { echo "run $RUN, closed $(now)"; echo; do_status; echo; echo "review by hand: files-outside-workspace.txt, web-access.txt"; } | tee "$OPS/summary.txt"
   fi
 }
+
+# Additions that belong to one machine and are not published (measuring usage, a spending cap,
+# waiting out a usage limit, a watcher) go in an optional local.sh beside this script. It may define:
+#   classify_local FILE.jsonl FILE.stderr   print "kind<TAB>detail" for a session ending it knows; else nothing
+#   follow_local                            act on $KIND: return 0 handled (go on following), 2 stop following, 1 not its case
+#   session_start_local                     before the first session of a launch or a resume
+#   status_local, close_local               extra lines for status; extra steps at the start of close, before anything is cleared
+# It is sourced last, so it may also replace any function above.
+hook() { if declare -F "$1" >/dev/null; then "$@"; fi; }
+# shellcheck source=/dev/null
+if [ -f "$HERE/local.sh" ]; then . "$HERE/local.sh"; fi
 
 case "$cmd" in
   auth)   do_auth;;

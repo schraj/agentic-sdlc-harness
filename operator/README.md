@@ -56,6 +56,7 @@ continue past the design gate only on an approval that is newer than the last ch
 | `after-close.sh` | Two repairs after a close: put a closed run's session back so the agent can still be asked a question, and archive its workspaces |
 | `snapshot.py` | Saves both repositories at a gate and restores them into a new run's empty repositories (see "Snapshots and replays"). Standard library only |
 | `fill_brief.py` | Fills one marked block of the brief from the project profile and the values `build.sh` passes it. Standard library only |
+| `local.sh` (yours, optional) | Additions for one machine that are not published: `build.sh` sources it last and calls the hooks it defines (listed at the end of `build.sh`) |
 | `config.env.example` | Every machine- and target-specific value the scripts read, with a comment each |
 
 A run named `RUN` keeps its state in `operator/RUN/` (logs, session list, interventions, exports).

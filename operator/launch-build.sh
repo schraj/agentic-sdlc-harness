@@ -23,7 +23,9 @@ export CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS=7200000
 if [ -r "$TOKEN_FILE" ]; then CLAUDE_CODE_OAUTH_TOKEN="$(cat "$TOKEN_FILE")"; export CLAUDE_CODE_OAUTH_TOKEN; fi
 # The working setup also unlocked a dedicated, empty macOS keychain for the arm user at this point,
 # so that Claude Code's keychain lookups raise no dialog in a session nobody is watching. That step
-# is specific to the machine and is left out; add your own here if you see such dialogs.
+# is specific to the machine and is left out. LAUNCH_EXTRA in config.env names a file of shell lines
+# that setup inserts after the next line; put such steps there.
+# @LAUNCH_EXTRA@
 NO_EXTRAS='{"disableClaudeAiConnectors":true,"syncClaudeAiSkills":false,"syncClaudeAiPlugins":false}'
 case "$RUN" in ''|-*|*/*|.*) echo "bad run name" >&2; exit 2;; esac
 case "$MODE" in
