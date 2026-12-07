@@ -5,6 +5,12 @@ kind of observation that drove a change: a post-run check, a post-run review, an
 against what the agent did, the agent's own feedback, or the operator's experience at a gate.
 Versions 1 to 3 are not published; `brief.md` is version 4.
 
+## Legacy file extensions are never kept in addresses (6 December 2026), not yet used in a run
+
+| Change | Evidence |
+|---|---|
+| The new application's addresses never carry the legacy technology's file extensions; an approved change, not a question | The operator's experience at two design gates on two applications: each agent kept the extensions as observable behaviour or asked, and each time he had them removed |
+
 ## The walkthrough is prepared for the person who does it (6 December 2026), not yet used in a run
 
 | Change | Evidence |

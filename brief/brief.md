@@ -58,6 +58,7 @@ These are decided. Design within them; do not reopen them as alternatives.
 
 - **Stack:** {{STACK}}. **Database:** {{DATABASE}}.
 - **Standards of the organization:** {{ORG_STANDARDS}}
+- **Addresses:** the new application's addresses never carry the legacy technology's file extensions (`.aspx`, `.php` and the like). This is an approved change, listed once in `docs/differences.md`; it is not a question for the operator. The design says what a request to an old address gets.
 - **First priority:** {{FIRST_PRIORITY}}
 - **A floor for security and operation,** which applies to what is built, whatever legacy does: sign-in, account creation, password reset and password change limit repeated attempts; mail is sent over an encrypted, authenticated connection where the relay offers one; no default in the repository is unsafe unless overridden (test-only routes are off unless switched on, and links are never built from a request's `Host` header); the script that creates required reference data creates no test accounts; responses carry the usual security headers (content security policy, no framing, no content sniffing); the application reports unhealthy when it cannot reach its database or mail relay. Each floor item is a quality requirement with a test. Where a floor item changes behavior a user can observe, it is an `approved-change` difference. Further floor items for this project: {{EXTRA_FLOOR_ITEMS}}
 - **Appearance.** {{APPEARANCE}}
