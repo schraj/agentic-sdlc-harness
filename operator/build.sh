@@ -616,6 +616,13 @@ do_setup() {
   own=$(sudo stat -f '%u:%g' "$ARM_HOME/verify.sh"); mode=$(sudo stat -f '%Lp' "$ARM_HOME/verify.sh")
   sudo grep -q '^EXPECTED_REPOS=' "$ARM_HOME/verify.sh" || die "no EXPECTED_REPOS line in verify.sh"
   sudo sed -i '' "s|^EXPECTED_REPOS=.*|$line|" "$ARM_HOME/verify.sh"
+  # if verify.sh checks the legacy repository by name and head (lines LEGACY_REPO= and LEGACY_SHA=), point it at this run's
+  if sudo grep -q '^LEGACY_REPO=' "$ARM_HOME/verify.sh"; then
+    local lh; lh=$(GIT_TERMINAL_PROMPT=0 git ls-remote "https://github.com/$LEGACY_REPO" HEAD 2>/dev/null | cut -f1) || lh=""
+    [ -n "$lh" ] || lh=$(ghu api "repos/$LEGACY_REPO/commits/HEAD" --jq .sha 2>/dev/null) || lh=""
+    [ -n "$lh" ] || die "cannot read the head of $LEGACY_REPO for verify.sh"
+    sudo sed -i '' -e "s|^LEGACY_REPO=.*|LEGACY_REPO=\"$LEGACY_REPO\"|" -e "s|^LEGACY_SHA=.*|LEGACY_SHA=$lh|" "$ARM_HOME/verify.sh"
+  fi
   sudo chown "$own" "$ARM_HOME/verify.sh"; sudo chmod "$mode" "$ARM_HOME/verify.sh"
   sudo grep '^EXPECTED_REPOS=' "$ARM_HOME/verify.sh" | tee "$OPS/expected-repos.txt"
 
