@@ -5,6 +5,13 @@ kind of observation that drove a change: a post-run check, a post-run review, an
 against what the agent did, the agent's own feedback, or the operator's experience at a gate.
 Versions 1 to 3 are not published; `brief.md` is version 4.
 
+## Numbered statements at the level of behaviour (6 December 2026), not yet used in a run
+
+| Change | Evidence |
+|---|---|
+| A numbered statement gives the behaviour protected and every condition, order or limit a reviewer would attack; it names no test title, file, function or library call, and cites a decision record's figure instead of repeating it. It says only what kind of check will hold it; the trace names the tests | The agent's own feedback after a run: statements that named test titles and limits turned each later refinement into a logged design change (135 entries, each classed by two reviewers). The line is drawn narrower than the agent proposed, so the statement still carries what the operator needs to judge the design; whether it does is to be judged at the next design gate |
+| A change to a test, file or function that leaves every statement and record true as written is not a design change | The same |
+
 ## The legacy application is not always a VM (5 December 2026), not yet used in a run
 
 | Change | Evidence |
