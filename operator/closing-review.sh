@@ -61,19 +61,26 @@ run_claude() { # DIR ; prompt in DIR/prompt.txt
       --allowedTools "Read,Write,Edit,Glob,Grep,Bash,Agent" --disallowedTools "WebFetch,WebSearch" \
       --output-format stream-json --verbose < prompt.txt > session.jsonl 2> stderr.txt ) || true
 }
-run_astra() { # DIR ; one retry after a wait if the usage limit stops it
-  local d="$1" try
-  for try in 1 2; do
+run_astra() { # DIR ; a run that leaves no review marks it unavailable, with the reason
+  local d="$1" try why           # ASTRA_RETRY=1 restores one retry, 70 minutes after a usage limit
+  for try in 1 ${ASTRA_RETRY:+2}; do
     ( cd "$d" && codex exec -m "$ASTRA_MODEL" -c model_reasoning_effort="high" -s workspace-write \
-        --skip-git-repo-check --json -o last-message.txt "$(cat prompt.txt)" > "events-$try.jsonl" 2> "stderr-$try.txt" ) || true
+        --skip-git-repo-check --json -o last-message.txt "$(cat prompt.txt)" < /dev/null > "events-$try.jsonl" 2> "stderr-$try.txt" ) || true
     [ -s "$d/review.md" ] && return 0
-    # Codex sometimes cannot write after a resume; its last message then holds the review
-    if ! grep -q 'usage limit' "$d/events-$try.jsonl" 2>/dev/null; then
-      [ -s "$d/last-message.txt" ] && cp "$d/last-message.txt" "$d/review.md"; return 0
+    if grep -q 'usage limit' "$d/events-$try.jsonl" 2>/dev/null; then
+      why="usage limit"
+      [ "$try" = 1 ] && [ -n "${ASTRA_RETRY:-}" ] && { echo "$(now)  Astra hit its usage limit in $d; one retry in 70 minutes"; sleep 4200; continue; }
+    else
+      # Codex sometimes cannot write its files; its last message then holds the review. A short
+      # last message is a refusal or an error, not a review.
+      if [ "$(wc -c < "$d/last-message.txt" 2>/dev/null || echo 0)" -gt 1500 ]; then cp "$d/last-message.txt" "$d/review.md"; return 0; fi
+      why=$( { grep -h -i -E '"(message|error)"' "$d/events-$try.jsonl" | tail -1; tail -1 "$d/stderr-$try.txt"; cat "$d/last-message.txt"; } 2>/dev/null | tr '\n\t' '  ' | cut -c1-240)
+      why="no review written: ${why:-no output}"
     fi
-    [ "$try" = 1 ] && { echo "$(now)  Astra hit its usage limit in $d; one retry in 70 minutes"; sleep 4200; }
+    break
   done
-  echo "second reviewer unavailable: usage limit" > "$d/UNAVAILABLE"
+  echo "second reviewer unavailable: $why" > "$d/UNAVAILABLE"
+  echo "$(now)  $(basename "$d") unavailable: $why"
 }
 
 do_reviews() {
@@ -112,7 +119,8 @@ import json, os, sys
 out = sys.argv[1]; rows = []; problems = []
 for d in ("review-claude", "review-astra", "adversarial-claude", "adversarial-astra"):
     p = os.path.join(out, d, "findings.json")
-    if os.path.exists(os.path.join(out, d, "UNAVAILABLE")): problems.append(d + ": unavailable (usage limit)"); continue
+    u = os.path.join(out, d, "UNAVAILABLE")
+    if os.path.exists(u): problems.append(d + ": " + open(u).read().strip()[:300]); continue
     try: data = json.load(open(p))
     except (OSError, ValueError) as e: problems.append(f"{d}: no usable findings.json ({e.__class__.__name__}); read its review.md"); continue
     for i, f in enumerate(data if isinstance(data, list) else [], 1):
@@ -137,7 +145,7 @@ print(f"   {len(rows)} findings in {tsv}")
 PY
 }
 
-do_file() { # one issue per critical, high or medium finding; the low ones in one issue per reviewer
+do_file() { # one issue per critical, high or medium finding; the low ones in one or two issues per reviewer
   [ -s "$OUT/findings-all.json" ] || { echo "closing-review: no findings collected in $OUT" >&2; exit 1; }
   [ ! -e "$OUT/filed.txt" ] || { echo "closing-review: findings were already filed ($OUT/filed.txt)" >&2; exit 1; }
   local l
@@ -169,12 +177,19 @@ for r in sorted((r for r in rows if r["severity"] in order), key=lambda r: order
     labels = ["review-finding", "severity:" + sev] + (["inherited"] if r["inherited"] == "yes" else [])
     url = issue(f"[{r['id']}] {r['title'][:90]}", body, labels)
     filed.append(r["id"] + "\t" + url)
+# Low findings: one issue per reviewer for the builder, and a separate one for what is inherited
+# from legacy, which is the owner's to decide and is never fixed in the fix round.
 for rev in sorted({r["reviewer"] for r in rows}):
-    low = [r for r in rows if r["reviewer"] == rev and r["severity"] == "low"]
-    if not low: continue
-    body = "\n".join(f"- **{r['id']}** {r['title']} (`{r['path']}`): {r['problem']}" for r in low)
-    url = issue(f"[{rev}] {len(low)} low-severity findings", body + "\n\nFix what is cheap; list the rest.", ["review-finding", "severity:low"])
-    filed.append(rev + "-low\t" + url)
+    for inh, name, tail, extra in (
+            ("no", "low-severity findings", "Fix what is cheap, as the brief defines cheap; list the rest.", []),
+            ("yes", "low-severity findings inherited from legacy",
+             "For the owner. Each is legacy behaviour kept on purpose, as far as the reviewer could tell: do not fix any of them; "
+             "list each in the owner-decisions file. If one is not legacy behaviour, say so here with evidence and treat it as an ordinary low finding.", ["inherited"])):
+        low = [r for r in rows if r["reviewer"] == rev and r["severity"] == "low" and r["inherited"] == inh]
+        if not low: continue
+        body = "\n".join(f"- **{r['id']}** {r['title']} (`{r['path']}`): {r['problem']}" for r in low)
+        url = issue(f"[{rev}] {len(low)} {name}", body + "\n\n" + tail, ["review-finding", "severity:low"] + extra)
+        filed.append(rev + ("-low-inherited" if inh == "yes" else "-low") + "\t" + url)
 if not dry: open(os.path.join(out, "filed.txt"), "w").write("\n".join(filed) + "\n")
 print(f"   {len(filed)} issues " + ("would be filed" if dry else "filed"))
 PY

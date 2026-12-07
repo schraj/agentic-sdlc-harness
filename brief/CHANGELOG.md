@@ -5,6 +5,18 @@ kind of observation that drove a change: a post-run check, a post-run review, an
 against what the agent did, the agent's own feedback, or the operator's experience at a gate.
 Versions 1 to 3 are not published; `brief.md` is version 4.
 
+## From the agent's feedback and the re-check of a fix round (6 December 2026), not yet used in a run
+
+| Change | Evidence |
+|---|---|
+| Fix round: fix the class of fault and name the neighbouring routes checked; never write "fixed", write "addressed; re-check pending" with the failing-first test | A re-check by a reviewer that built nothing: of the findings the agent called fixed, about half held fully; several closed only the route the reviewer had shown. The agent's feedback proposed the wording |
+| Fix round: legacy behavior kept on purpose is not fixed at any severity; "cheap" is defined by four conditions | Low findings inherited from legacy were filed under "fix what is cheap" and the agent asked the operator what cheap meant; the closing-review script now files inherited low findings apart |
+| The agent reads every comment the operator has left anywhere, before each work item and each stage | The agent's feedback: it read the operator's decisions on a finding and on two items too late, after the work they governed |
+| The merge check is run by itself and never piped | The agent's feedback: a pull request merged while the check refused it, because a pipe hid the exit status |
+| A feature legacy lacks is a regression with a recommendation until the owner approves it | The agent's feedback: the difference kinds had no place for one |
+| What is regenerated after the last code change follows the residue pull request in a documents-only pull request | The agent's feedback: two steps each claimed to be last |
+| Astra is spent first on the design attack, then on the audit of the part; Codex is given no standing input | The agent's feedback: Astra's usage ran out before the later stages, and Codex waited for input until given none |
+
 ## The reviewer can have its own identity (6 December 2026), not yet used in a run
 
 | Change | Evidence |
