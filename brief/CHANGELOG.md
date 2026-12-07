@@ -5,6 +5,12 @@ kind of observation that drove a change: a post-run check, a post-run review, an
 against what the agent did, the agent's own feedback, or the operator's experience at a gate.
 Versions 1 to 3 are not published; `brief.md` is version 4.
 
+## The walkthrough is prepared for the person who does it (6 December 2026), not yet used in a run
+
+| Change | Evidence |
+|---|---|
+| The briefing tells the operator to choose the walkthrough password; no sign-in file in the agent's working area. Where the walkthrough uses a legacy copy the agent started, the briefing says so and gives the commands as the operator must type them | The operator's experience at a briefing gate: the earlier wording had the agent put the sign-ins in a file the operator could not read, and the briefing sent him to "your clone" while the agent's own copy held the ports |
+
 ## Time recorded per work item (6 December 2026), not yet used in a run
 
 | Change | Evidence |
