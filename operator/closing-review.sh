@@ -41,7 +41,8 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 RUN="${1:?usage: closing-review.sh RUN [--no-file|--file]}"; MODE="${2:-}"
 DRY="${DRY:-}"
 . "$HERE/config.env"
-OPS="$HERE/$RUN"; [ -f "$OPS/run.env" ] && . "$OPS/run.env"
+APP_NAME="$RUN-app"   # build.sh's default; run.env overrides it for a continuation run
+OPS="$HERE/$RUN"; if [ -f "$OPS/run.env" ]; then . "$OPS/run.env"; fi
 : "${OWNER:?OWNER not set}" "${APP_NAME:?APP_NAME not set}"
 APP="$OWNER/$APP_NAME"
 OUT="$OPS/closing-review"
