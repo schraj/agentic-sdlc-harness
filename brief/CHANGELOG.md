@@ -5,6 +5,13 @@ kind of observation that drove a change: a post-run check, a post-run review, an
 against what the agent did, the agent's own feedback, or the operator's experience at a gate.
 Versions 1 to 3 are not published; `brief.md` is version 4.
 
+## The reviewer can have its own identity (6 December 2026), not yet used in a run
+
+| Change | Evidence |
+|---|---|
+| A sentence on the reviewer's identity, filled by the operator's settings: with a second GitHub App, the reviewer subagent posts through `gh-reviewer` under its own login, `REVIEWER_LOGINS` names it, and the main session never uses it; without one, the earlier arrangement is stated | Closing reviews of a run found that an approval written by the builder's own login passed the approval check, and the agent's feedback named the single shared identity as the cause. Both identities run as one operating-system user, so this makes approvals attributable and countable; it does not prevent misuse |
+| A pull request that changes a gate needs an approving review under the reviewer's identity where the run has one | The same |
+
 ## Numbered statements at the level of behaviour (6 December 2026), not yet used in a run
 
 | Change | Evidence |

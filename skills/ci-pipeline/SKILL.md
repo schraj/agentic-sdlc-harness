@@ -75,7 +75,7 @@ One switch: the repository variable `E2E_TIERS`. Exactly `on` is on; anything el
    - `deploy.sh`: deploy `out/`; credentials only from the `production` environment's secrets.
 4. **Repository settings** (ask a human; agents don't change protection rules):
    - Secret `E2E_ENV`: `KEY=VALUE` lines for test accounts (e.g. passwords named in `targets.json`). Node variant: secret `CI_DB_PASSWORD`, a throwaway password for the database service container.
-   - Variables: `AGENT_LOGINS` (the accounts the agent acts as, for the gate's sign-off check), `DESIGN_APPROVERS` (design-gated builds: the logins whose APPROVED review on the design PR signs off a full-tier contract), `E2E_TIERS` (above), optional `PARITY_RUNNER`, `DEPLOY_ENABLED`.
+   - Variables: `AGENT_LOGINS` (the accounts the agent acts as, for the gate's sign-off check), `REVIEWER_LOGINS` (where the run has a separate reviewer identity: the only logins whose approving review counts as the reviewer's; a check never falls back from it to `AGENT_LOGINS`), `DESIGN_APPROVERS` (design-gated builds: the logins whose APPROVED review on the design PR signs off a full-tier contract), `E2E_TIERS` (above), optional `PARITY_RUNNER`, `DEPLOY_ENABLED`.
    - Branch protection on `main`: require `backend`, `frontend`, `e2e` and `evidence-gate`.
    - Labels: `e2e-full`, `parity`, `parity-full`, `fixes-main`.
    - Environment `production` with required reviewers.

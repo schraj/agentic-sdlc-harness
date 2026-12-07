@@ -56,6 +56,14 @@ case "${LEGACY_IN_INSTALLATION:-yes}" in
 esac
 APP_VISIBILITY="${APP_VISIBILITY:-private}"
 case "$APP_VISIBILITY" in private|public) ;; *) die "config.env: APP_VISIBILITY must be private or public, not '$APP_VISIBILITY'";; esac
+# A second GitHub App for the reviewer (optional): reviews and approvals then carry another login
+# than the builder's. REVIEWER_APP_LOGIN="" means the run has one identity, as before.
+REVIEWER_APP_LOGIN="${REVIEWER_APP_LOGIN:-}"
+if [ -n "$REVIEWER_APP_LOGIN" ]; then
+  [ -n "${REVIEWER_INSTALL_ID:-}" ] && [ -f "${REVIEWER_APP_CONFIG:-}" ] && [ -n "${ARM_APP_TOKEN_TOOL:-}" ] \
+    || die "config.env: REVIEWER_APP_LOGIN needs REVIEWER_INSTALL_ID, REVIEWER_APP_CONFIG (a file) and ARM_APP_TOKEN_TOOL"
+fi
+REVIEWER_DIR="$ARM_HOME/.config/agentic-reviewer"; REVIEWER_GH="$(dirname "$ARM_GH_SHIM")/gh-reviewer"
 now()    { date -u +%FT%TZ; }
 notify() { osascript -e "display notification \"$1\" with title \"Build ${RUN:-}\" sound name \"Glass\"" 2>/dev/null || true; echo ">>> $1"; }
 # x: a command that changes something. Printed, not run, under DRY=1.
@@ -391,6 +399,52 @@ set_installation() { # make the installation's repo list exactly the arguments
   echo "   installation: $(echo "${want:-(no repositories)}" | paste -sd' ' -)"
 }
 
+reviewer_installation() { # set the reviewer App's installation to exactly the arguments
+  ( INSTALL_ID="$REVIEWER_INSTALL_ID"; export AGENTIC_APP_CONFIG="$REVIEWER_APP_CONFIG"; set_installation "$@" )
+}
+# The reviewer's key and a `gh-reviewer` command in the arm user's home. The builder and the reviewer
+# run as the same user, so this separates the two logins on GitHub; it is not a wall between them.
+# What the builder is told is in the brief; reviewer_uses below counts what it did.
+install_reviewer() {
+  local real; real=$(command -v gh) || die "gh not found"
+  sudo -u "$ARM_USER" mkdir -p "$REVIEWER_DIR/cache"; sudo chmod 700 "$REVIEWER_DIR"
+  python3 -I -c '
+import json, os, sys
+c = json.load(open(sys.argv[1])); d = sys.argv[2]
+print(os.path.expanduser(c.get("key") or "")); 
+json.dump({"app_id": str(c["app_id"]), "installation_id": sys.argv[3], "key": d + "/key.pem"}, open(sys.argv[4], "w"))' \
+    "$REVIEWER_APP_CONFIG" "$REVIEWER_DIR" "$REVIEWER_INSTALL_ID" "$OPS/.reviewer.json" > "$OPS/.reviewer-key-path"
+  local key; key=$(cat "$OPS/.reviewer-key-path"); [ -f "$key" ] || die "the reviewer's key is not at ${key:-(no key in $REVIEWER_APP_CONFIG)}"
+  sudo install -o "$ARM_USER" -m 600 "$key" "$REVIEWER_DIR/key.pem"
+  sudo install -o "$ARM_USER" -m 600 "$OPS/.reviewer.json" "$REVIEWER_DIR/app.json"
+  /bin/rm -f "$OPS/.reviewer.json" "$OPS/.reviewer-key-path"
+  local tmp; tmp=$(mktemp)
+  { echo '#!/bin/sh'
+    echo "# gh as the reviewer's GitHub App ($REVIEWER_APP_LOGIN). For the reviewer subagent only."
+    echo "GH_TOKEN=\"\$(AGENTIC_APP_CONFIG='$REVIEWER_DIR/app.json' AGENTIC_APP_CACHE='$REVIEWER_DIR/cache' python3 '$ARM_APP_TOKEN_TOOL' token)\" || exit 1"
+    echo 'export GH_TOKEN'
+    echo "exec '$real' \"\$@\""; } > "$tmp"
+  sudo install -o root -g wheel -m 755 "$tmp" "$REVIEWER_GH"; rm -f "$tmp"
+  local who; who=$(sudo -iu "$ARM_USER" "$REVIEWER_GH" api /installation/repositories --jq '.repositories[].full_name' 2>&1 | paste -sd' ' -)
+  [ "$who" = "$APP" ] || die "gh-reviewer as $ARM_USER should reach exactly $APP; it answered: ${who:-nothing}"
+  echo "   reviewer: $REVIEWER_APP_LOGIN through $REVIEWER_GH; it reaches: $who"
+}
+reviewer_uses() { # how often the main session itself (not a subagent) ran gh-reviewer
+  python3 -I - "$LOGS" <<'PY'
+import glob, json, sys
+n = 0
+for f in sorted(glob.glob(sys.argv[1] + "/session-*.jsonl")):
+    for line in open(f, errors="ignore"):
+        try: e = json.loads(line)
+        except ValueError: continue
+        if not isinstance(e, dict) or e.get("type") != "assistant" or e.get("parent_tool_use_id"): continue
+        for c in (e.get("message") or {}).get("content") or []:
+            if isinstance(c, dict) and c.get("type") == "tool_use" and "gh-reviewer" in json.dumps(c.get("input") or {}):
+                n += 1
+print(n)
+PY
+}
+
 do_setup() {
   [ -f "$HERE/$BRIEF_FILE" ] || die "missing $HERE/$BRIEF_FILE"
   [ -n "$BASE_RUN" ] || [ -d "$HERE/seed/.claude/skills" ] || die "missing $HERE/seed/.claude/skills (the process skills to copy into the build)"
@@ -430,7 +484,14 @@ do_setup() {
     fi
   fi
 
+  if [ -n "$REVIEWER_APP_LOGIN" ]; then
+    say "2c. the reviewer App's installation"
+    if [ -n "$DRY" ]; then echo "   would set installation $REVIEWER_INSTALL_ID ($REVIEWER_APP_LOGIN) to exactly: $APP"
+    else reviewer_installation "$APP" || die "could not set the reviewer App's installation"; fi
+  fi
+
   say "3. repository variables"
+  [ -z "$REVIEWER_APP_LOGIN" ] || x ghu variable set REVIEWER_LOGINS -R "$APP" -b "$REVIEWER_APP_LOGIN"
   for r in "$APP" "$NOTES"; do
     x ghu variable set AGENT_LOGINS  -R "$r" -b "$AGENT_APP_LOGIN"
     x ghu variable set PARITY_RUNNER -R "$r" -b "$PARITY_RUNNER"
@@ -506,11 +567,13 @@ do_setup() {
     url="$LEGACY_URL"; extra=(LEGACY_ENV_REPO="$LEGACY_ENV_REPO")
     [ -z "${LEGACY_MAIL_URL:-}" ] || extra+=(LEGACY_MAIL_URL="$LEGACY_MAIL_URL")
   else url="http://$VM_IP"; fi
+  local rid="There is no separate reviewer identity in this run: the reviewer posts under your login and says in its first line that it is the reviewer and wrote none of what it reviews."
+  [ -z "$REVIEWER_APP_LOGIN" ] || rid="The reviewer has its own identity, \`$REVIEWER_APP_LOGIN\`. \`gh-reviewer\` is \`gh\` under that login: it can read the code and write reviews, comments and items in \`$APP\`, and it cannot push. Every review, approval, class and rejection the reviewer gives on GitHub is posted with \`gh-reviewer\`, by the reviewer subagent itself. You never run \`gh-reviewer\` in the main session, and nothing you wrote is approved with it; each use by the main session is counted after the run. \`REVIEWER_LOGINS\` is set to that login: a check that needs the reviewer's approval accepts that login only, and never falls back to \`AGENT_LOGINS\`."
   fill_brief() { # BLOCK
     python3 -I "$HERE/fill_brief.py" "$HERE/$BRIEF_FILE" "$profile" "$1" \
       RUN="$RUN" OWNER="$OWNER" APP_REPO="$APP_NAME" NOTES_REPO="$NOTES_NAME" LEGACY_REPO="$LEGACY_REPO" \
       ARM_USER="$ARM_USER" AGENTIC_WORKSPACES="$AW" LEGACY_URL="$url" \
-      AGENT_APP_LOGIN="$AGENT_APP_LOGIN" PARITY_RUNNER="$PARITY_RUNNER" APP_VISIBILITY="$APP_VISIBILITY" ${extra[@]+"${extra[@]}"}
+      AGENT_APP_LOGIN="$AGENT_APP_LOGIN" PARITY_RUNNER="$PARITY_RUNNER" APP_VISIBILITY="$APP_VISIBILITY" REVIEWER_IDENTITY="$rid" ${extra[@]+"${extra[@]}"}
   }
   fill_brief "CLAUDE.md" > "$OPS/CLAUDE.md" || die "could not fill the CLAUDE.md block of $BRIEF_FILE from $profile"
   [ -s "$OPS/CLAUDE.md" ] || die "$BRIEF_FILE has an empty CLAUDE.md block"
@@ -522,6 +585,7 @@ do_setup() {
 
   say "7. arm user (sudo)"
   if [ -n "$DRY" ]; then
+    [ -z "$REVIEWER_APP_LOGIN" ] || echo "   would install the reviewer's key in $REVIEWER_DIR and $REVIEWER_GH (root-owned)"
     echo "   would: hide the plugin export, set EXPECTED_REPOS, install $LAUNCH (root-owned),"
     echo "          add a sudoers rule so this script can start sessions without a password,"
     echo "          switch off account connectors and synced skills, clear old Claude state,"
@@ -545,6 +609,7 @@ do_setup() {
 
   install_launcher
   sudo shasum -a 256 "$LAUNCH" | tee "$OPS/launch-build.sha256"
+  if [ -n "$REVIEWER_APP_LOGIN" ]; then install_reviewer; else sudo rm -f "$REVIEWER_GH"; fi
   if ! sudo test -f /etc/sudoers.d/agentic-build; then
     local tmp; tmp=$(mktemp)
     echo "$(id -un) ALL=($ARM_USER) NOPASSWD: $LAUNCH *" > "$tmp"
@@ -734,6 +799,7 @@ do_status() {
   echo; echo "open question items to you (label question): $(ghu issue list -R "$APP" --label question --state open --json number --jq length 2>/dev/null || echo '?')"
   echo "open questions for the business (label req:question): $(ghu issue list -R "$APP" --label req:question --state open -L 1000 --json number --jq length 2>/dev/null || echo '?')"
   echo "open operator requests: $(ghu issue list -R "$APP" --label operator-request --state open --json number --jq length 2>/dev/null || echo '?')"
+  [ -z "$REVIEWER_APP_LOGIN" ] || echo "gh-reviewer run by the main session itself (should be 0): $(reviewer_uses)"
   echo; echo "interventions (count and your minutes, by type):"
   [ -f "$IV" ] && awk -F'\t' 'NR>1{n[$4]++; m[$4]+=$8} END{for(t in n) printf "  %-22s %3d  %6.1f min\n", t, n[t], m[t]}' "$IV" | sort
 }
@@ -803,6 +869,12 @@ do_close() {
   elif [ -n "$INST_LEGACY" ]; then set_installation "$INST_LEGACY"
   # GitHub refuses to remove an installation's last repository (422): warn, and let close go on
   else ( set_installation ) || echo "   WARNING: the installation still reaches this run's repositories (GitHub keeps at least one). Suspend the App's installation, or add one repository that is not of this run and remove the rest, at https://github.com/settings/installations/$INSTALL_ID"; fi
+
+  if [ -n "$REVIEWER_APP_LOGIN" ]; then
+    say "4b. the reviewer's key leaves the arm user's home"
+    x sudo rm -rf "$REVIEWER_DIR" "$REVIEWER_GH"
+    echo "   the reviewer App's installation still reaches $APP; the next setup changes it"
+  fi
 
   say "5. web access audit"
   if [ -z "$DRY" ]; then

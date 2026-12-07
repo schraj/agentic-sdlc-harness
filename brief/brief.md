@@ -122,6 +122,7 @@ Forbidden: the live site (`{{LIVE_SITE_HOST}}`) and any copy, cache, archive or 
 - **Identity:** `{{AGENT_APP_LOGIN}}`, a GitHub App, already configured for `gh` and `git`. Do not change credential configuration or look for other credentials.
 - **Reach:** `{{OWNER}}/{{APP_REPO}}` (code, CI, issue tracker; {{APP_VISIBILITY}}) and `{{OWNER}}/{{NOTES_REPO}}` (knowledge base; private), both empty at the start, plus `{{LEGACY_REPO}}`, which you only read. Anyone can read a public repository: put no credential, token or personal detail in a commit, an issue, a pull request or a workflow log. The first commit goes straight to `main`; everything after it goes through a pull request.
 - **The App can** push branches, open and merge pull requests, write issues, comments and labels, push workflows, set repo variables, and read Actions runs. `AGENT_LOGINS` and `PARITY_RUNNER={{PARITY_RUNNER}}` are set.
+- **The reviewer's identity.** {{REVIEWER_IDENTITY}}
 - **The App cannot** re-run a failed job or dispatch a workflow: to run CI again, push a commit; to run a labelled job again, remove and re-add its label. It cannot create or delete repos or change secrets, branch protection, collaborators or visibility. For any of these, or anything else that needs the operator's hands, open an issue labelled `operator-request` stating exactly what is needed. He is notified of each one; carry on meanwhile.
 - **Never force-push or rebase a branch that a review has been submitted on,** and never rewrite `main`. Add commits.
 - Never write to any repository except your two.
@@ -246,7 +247,7 @@ Merge a pull request only when, on its head commit: CI is green; the new-target 
 - **When the last scheduled run is red** (infrastructure failures apart), only the fix may merge, and only on a `parity-full` pass of its own head.
 - **The last code change.** "The last code commit" is the last commit that changes anything outside `docs/`, `AGENTS.md`, `CLAUDE.md` and `FINAL-REPORT.md`. Its pull request must pass `parity-full` on its head. Later pull requests that touch only those paths need CI and the new-target suite, nothing more.
 
-**A pull request that changes a gate** (a workflow, the comparison script, the spec lint, the design-change check, the evidence gate) changes nothing else, and is merged only after a subagent that did not write it has reviewed it and posted its review as a comment on the pull request. An exception entry travels with the spec it names, and needs the same review.
+**A pull request that changes a gate** (a workflow, the comparison script, the spec lint, the design-change check, the evidence gate) changes nothing else, and is merged only after a subagent that did not write it has reviewed it and posted its review on the pull request: an approving review under the reviewer's identity where the run has one, otherwise a comment. An exception entry travels with the spec it names, and needs the same review.
 
 The evidence gate checks that each work item's contract and evidence exist and cite real tests. It is a record, not a control: do not reword tests or commits to satisfy it; change the gate if its format is in the way.
 

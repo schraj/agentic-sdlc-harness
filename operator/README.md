@@ -81,6 +81,20 @@ The legacy-untouched check (setup step 4, close step 3) runs in both. `APP_VISIB
 creates the run's application repository public, for free GitHub Actions minutes; the notes
 repository is always private.
 
+## The reviewer's identity
+
+With one GitHub App, the builder, its reviewer subagents and every approval carry the same login,
+so a check cannot tell an approval by the reviewer from one the builder wrote itself. Setting
+`REVIEWER_APP_LOGIN` (and the three settings beside it) gives the reviewer a second App with no
+right to push: `setup` sets that App's installation to the run's application repository, sets the
+repository variable `REVIEWER_LOGINS`, and installs the App's key and a root-owned `gh-reviewer`
+command in the arm user's home; the brief tells the builder that only the reviewer subagent uses
+it. `close` removes the key and the command.
+
+This separates the logins, not the processes: both run as the arm user, so the builder could run
+`gh-reviewer` itself. `status` and the closing summary count how often the main session did. A
+wall needs the reviewer to run outside the arm user, as the closing reviews do. Not yet used in a run.
+
 ## Snapshots and replays
 
 A full run is a slow way to test a change to one stage. So `build.sh` saves a **snapshot** whenever
