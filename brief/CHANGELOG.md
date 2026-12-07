@@ -5,6 +5,12 @@ kind of observation that drove a change: a post-run check, a post-run review, an
 against what the agent did, the agent's own feedback, or the operator's experience at a gate.
 Versions 1 to 3 are not published; `brief.md` is version 4.
 
+## Time recorded per work item (6 December 2026), not yet used in a run
+
+| Change | Evidence |
+|---|---|
+| Each merged work item gets a row in `docs/item-times.tsv` (building, waiting on CI, review, comparison with legacy, other), and each other stage a row in `docs/stage-times.tsv`; the final report totals them. A record, not a budget | A run took about 38 minutes a story for about 100 lines each, and nothing recorded where the minutes went, so nobody could say which part to shorten |
+
 ## From the agent's feedback and the re-check of a fix round (6 December 2026), not yet used in a run
 
 | Change | Evidence |
