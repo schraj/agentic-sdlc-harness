@@ -268,7 +268,7 @@ def cmd_init(a) -> int:
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(src, dst)
         print(f"wrote {dst}")
-    print("next: npm i -D @playwright/test && npx playwright install chromium; fill e2e/targets.json and the drivers")
+    print("next: npm i -D @playwright/test @axe-core/playwright && npx playwright install chromium; fill e2e/targets.json and the drivers")
     return 0
 
 
