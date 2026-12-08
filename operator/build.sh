@@ -118,7 +118,7 @@ FEEDBACK_Q='Thanks for the work. Before the run is closed: give me your feedback
 
 login_ok() { # a throwaway session as the arm user; fails if it is not logged in to Claude
   local out; out=$(mktemp)
-  echo "Reply with OK." | sudo -iu "$ARM_USER" "$LAUNCH" probe probe > "$out" 2>/dev/null || true
+  echo "Reply with OK." | sudo -u "$ARM_USER" -H "$LAUNCH" probe probe > "$out" 2>/dev/null || true
   python3 -I - "$out" <<'PY'
 import json, sys
 res = None
@@ -255,9 +255,11 @@ run_session() { # MODE(first|resume) MESSAGE ; sets SESSION, KIND, DETAIL
   local mode="$1" msg="$2"
   SESSION="$(next_session)"; mkdir -p "$LOGS"
   echo "$(now)  session $SESSION ($mode) started; stream in $LOGS/session-$SESSION.jsonl"
-  # Passwordless if the sudoers rule from setup is in place; otherwise sudo asks.
-  printf '%s' "$msg" | { sudo -n -iu "$ARM_USER" "$LAUNCH" "$RUN" "$mode" 2>"$LOGS/session-$SESSION.stderr" \
-      || { grep -q 'password is required' "$LOGS/session-$SESSION.stderr" 2>/dev/null && printf '%s' "$msg" | sudo -iu "$ARM_USER" "$LAUNCH" "$RUN" "$mode" 2>"$LOGS/session-$SESSION.stderr"; } \
+  # Passwordless if the sudoers rule from setup is in place; otherwise sudo asks. No -i here: with -i sudo runs
+  # the arm user's shell, which the rule (NOPASSWD: $LAUNCH *) does not match, so every session asked for the
+  # password. The launch script puts itself in a login shell instead.
+  printf '%s' "$msg" | { sudo -n -u "$ARM_USER" -H "$LAUNCH" "$RUN" "$mode" 2>"$LOGS/session-$SESSION.stderr" \
+      || { grep -q 'password is required' "$LOGS/session-$SESSION.stderr" 2>/dev/null && printf '%s' "$msg" | sudo -u "$ARM_USER" -H "$LAUNCH" "$RUN" "$mode" 2>"$LOGS/session-$SESSION.stderr"; } \
       || true; } > "$LOGS/session-$SESSION.jsonl"
   IFS=$'\t' read -r KIND DETAIL < <(classify "$LOGS/session-$SESSION.jsonl" "$LOGS/session-$SESSION.stderr") || true
   if declare -F classify_local >/dev/null; then   # local.sh may know endings this script does not
@@ -443,7 +445,8 @@ json.dump({"app_id": str(c["app_id"]), "installation_id": sys.argv[3], "key": d 
 }
 reviewer_uses() { # how often the main session itself (not a subagent) ran gh-reviewer
   python3 -I - "$LOGS" <<'PY'
-import glob, json, sys
+import glob, json, re, sys
+RUNS = re.compile(r"(?:^|[;&|(`\n]|\$\()\s*(?:\S*/)?gh-reviewer(?:\s|$)")
 n = 0
 for f in sorted(glob.glob(sys.argv[1] + "/session-*.jsonl")):
     for line in open(f, errors="ignore"):
@@ -451,7 +454,9 @@ for f in sorted(glob.glob(sys.argv[1] + "/session-*.jsonl")):
         except ValueError: continue
         if not isinstance(e, dict) or e.get("type") != "assistant" or e.get("parent_tool_use_id"): continue
         for c in (e.get("message") or {}).get("content") or []:
-            if isinstance(c, dict) and c.get("type") == "tool_use" and "gh-reviewer" in json.dumps(c.get("input") or {}):
+            # Only a shell command that runs it counts: a prompt or a file that mentions the word does not.
+            if isinstance(c, dict) and c.get("type") == "tool_use" and c.get("name") == "Bash" \
+                    and RUNS.search(str((c.get("input") or {}).get("command") or "")):
                 n += 1
 print(n)
 PY
@@ -646,7 +651,7 @@ d = json.load(open(p)) if os.path.exists(p) else {}
 d.update(disableClaudeAiConnectors=True, syncClaudeAiSkills=False, syncClaudeAiPlugins=False)
 json.dump(d, open(p, "w"), indent=2)' "$ARM_HOME/.claude/settings.json"
   sudo -u "$ARM_USER" -H /bin/rm -rf "$ARM_HOME/.claude/skills/synced" "$ARM_HOME/.claude/skills/.trash" "$ARM_HOME/.claude/plugins/synced"
-  echo "Reply with OK." | sudo -iu "$ARM_USER" "$LAUNCH" probe probe > "$OPS/extras-probe.jsonl" 2>/dev/null || true
+  echo "Reply with OK." | sudo -u "$ARM_USER" -H "$LAUNCH" probe probe > "$OPS/extras-probe.jsonl" 2>/dev/null || true
   python3 -I "$HERE/check_init.py" "$synced" < "$OPS/extras-probe.jsonl" | tee "$OPS/extras-probe.txt" \
     || die "the pre-launch probe found account-level extras (above). If the only item is a skill whose name was in the arm user's synced folder, run setup again: the folder is now removed"
   login_ok || die "the arm user is not logged in to Claude. Run: ./build.sh auth -   then setup again"
@@ -827,6 +832,28 @@ do_status() {
   [ -f "$IV" ] && awk -F'\t' 'NR>1{n[$4]++; m[$4]+=$8} END{for(t in n) printf "  %-22s %3d  %6.1f min\n", t, n[t], m[t]}' "$IV" | sort
 }
 
+stop_run_containers() { # SINCE(epoch) ; stops, does not remove, what the arm user's Docker has created since then
+  # Not run from this repository as-is. A run that left its legacy application and database up kept their ports,
+  # and a later check on the same machine reached them instead of its own copies.
+  local since="$1" list id name
+  list=$(cd / && sudo -u "$ARM_USER" -H /bin/zsh -lc 'docker ps -q | while read -r id; do docker inspect -f "{{.Id}} {{.Name}} {{.Created}}" "$id"; done' 2>/dev/null \
+    | python3 -I -c '
+import sys, datetime
+since = float(sys.argv[1])
+for line in sys.stdin:
+    p = line.split()
+    if len(p) != 3: continue
+    t = datetime.datetime.fromisoformat(p[2][:19] + "+00:00").timestamp()
+    if t >= since: print(p[0][:12], p[1].lstrip("/"))
+' "$since") || list=""
+  [ -n "$list" ] || { echo "   no running container was created since the launch"; return 0; }
+  while read -r id name; do
+    [ -n "$id" ] || continue
+    echo "   stopping $name"
+    x sudo -u "$ARM_USER" -H /bin/zsh -lc 'docker stop "$1" >/dev/null' zsh "$id" || echo "   WARNING: could not stop $name"
+  done <<< "$list"
+}
+
 do_close() {
   [ -f "$OPS/.launched" ] || die "$RUN has not been launched"
   if pgrep -u "$ARM_USER" -f 'claude.* -p ' >/dev/null 2>&1; then die "a session is still running"; fi
@@ -836,6 +863,8 @@ do_close() {
     sudo -v
   fi
   hook close_local   # before anything is archived or cleared
+  local launched_at=""   # read now: the marker moves into the archive in step 1
+  [ -n "$DRY" ] || launched_at=$(sudo stat -f %m "$AW/$RUN/.launch-marker" 2>/dev/null) || launched_at=""
   say "1. archive the arm user's Claude state and workspaces"
   # Readable copy of the Beads ledger (the database itself is in the workspace archive below).
   local ws
@@ -912,7 +941,9 @@ do_close() {
     x "$VM_CTL" shutdown-on
   else
     say "6. legacy containers"
-    echo "   nothing to stop here: the builder ran the legacy application on its own Docker (docker ps as $ARM_USER shows what is left)"
+    if [ -n "$DRY" ]; then echo "   would stop the containers the arm user's Docker created since the launch"
+    elif [ -n "$launched_at" ]; then stop_run_containers "$launched_at"
+    else echo "   WARNING: no launch marker, so nothing stopped; docker ps as $ARM_USER shows what is left"; fi
   fi
 
   say "7. summary for the run log"

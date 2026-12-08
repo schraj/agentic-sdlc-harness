@@ -81,7 +81,7 @@ exceptions:
 ```
 
 - **One entry names one test by its full title** (`<spec file> :: <title path>`, as the JUnit report gives it). A story id or a fragment of a title is not accepted: an entry excuses one test only, and a second entry for the same test is refused.
-- `legacy-bug`: the new system fixes a confirmed defect (a requirements bug id).
+- `legacy-bug`: the new system fixes a confirmed defect (a requirements bug id). The spec asserts the correct behavior and fails on the baseline; no spec pins the defect.
 - `approved-change`: the business decided to change the behavior (a question id or decision link).
 - `legacy-only` / `new-only`: the behavior exists on one target by design.
 - `approval` is the URL of the reviewer's approving pull-request review: an entry is approved by the reviewer, not by its author. CI checks the review (`ci/check-exception-approvals.py`, shipped by the `ci-pipeline` skill).

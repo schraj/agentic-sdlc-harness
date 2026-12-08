@@ -8,6 +8,14 @@
 # The process skills are in the launch directory's .claude/skills. "probe" runs in a throwaway
 # directory; build.sh uses it to check the login and what a fresh session loads.
 set -euo pipefail
+# build.sh starts this with `sudo -u <arm user> -H`, not `sudo -i`, so that its sudoers rule matches and no
+# password is asked. That leaves the caller's environment, so re-enter through the arm user's login shell once,
+# from the home directory, to get that user's PATH and profile.
+if [ -z "${AGENTIC_LOGIN_SHELL:-}" ]; then
+  cd "$HOME" 2>/dev/null || cd /
+  sh=$(dscl . -read "/Users/$(id -un)" UserShell 2>/dev/null | awk '{print $2}'); [ -x "${sh:-}" ] || sh=/bin/zsh
+  AGENTIC_LOGIN_SHELL=1 exec "$sh" -lc 'exec "$0" "$@"' "$0" "$@"
+fi
 RUN="$1"; MODE="$2"
 MODEL="@BUILD_MODEL@"
 export AGENTIC_WORKSPACES="@AGENTIC_WORKSPACES@"

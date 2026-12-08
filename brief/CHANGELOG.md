@@ -3,7 +3,19 @@
 Each version of the brief was written after a run, from what that run showed. "Evidence" names the
 kind of observation that drove a change: a post-run check, a post-run review, an audit of the brief
 against what the agent did, the agent's own feedback, or the operator's experience at a gate.
-Versions 1 to 3 are not published; `brief.md` is version 4.
+Versions 1 to 3 are not published; `brief.md` is version 5.
+
+## Legacy is evidence, not the specification: version 5 (7 December 2026), not yet used in a run
+
+| Change | Evidence |
+|---|---|
+| The goal is the same people doing the same work with the same results, not "what legacy does". "Keep every other behavior a user can observe as legacy has it, including behavior that looks wrong" is gone | A whole run built to the earlier rule: the architecture was bent to legacy's mechanics (whole-page forms and links in a client-side framework, a settings table kept so a database edit shows without a restart), and the operator judged that the wrong result although every scored behavior was found |
+| Every criterion gets one of four classes: `required` (the business decides; kept exactly; the only class compared with legacy), `convention` (the stack decides; includes legacy defects, security mechanics, accessibility), `gap` (clearly wrong, but the fix needs functionality that does not exist; left, with a backlog item, never pinned), `leave` (nothing wrong; legacy kept as the cheapest default). A second classifier classes separately | The operator marked forty criteria of that run by hand over two rounds. The first three-class wording matched his marks on about half; the four classes and the ordering rules came from his notes on the misses. Two models agreeing matched him on 7 of 13, so the owner's sample at the briefing gate stays |
+| Doubt is settled by what a wrong call would cost to undo: data, permissions and structure go to the owner's table as `required`; page behavior is decided by the builder and goes to a polishing backlog | The same run: 20 of 23 owner decisions left unanswered were legacy behavior kept by default, most of them page behavior a person could change in an hour or two afterwards |
+| "Preserved" is counted over `required` criteria at three levels (both applications, new side only, not tested) | The same run reported 10 of 74 stories preserved, because every criterion had to be shown on both applications and many cannot be shown on a page |
+| The differences have three kinds; `unobservable-fix` is folded into `legacy-bug`, and a fixed defect is no longer pinned by a spec on legacy | Follows from the classes: a defect is `convention`, and only `required` behavior is compared |
+| Accessibility joins the floor, with an automated scan in CI; "accessibility as legacy has it" is gone | The operator's decision: it is accepted practice, and cheap for an agent, so it is not deferred. A convention without a check is a wish |
+| The design says which page decisions are cheap to change later; the run ends with `docs/polishing-backlog.md` | The operator's priority: getting the architecture right matters most, and page behavior is cheap to adjust afterwards with the application in front of him |
 
 ## The second reviewer is taken out (7 December 2026), not yet used in a run
 
