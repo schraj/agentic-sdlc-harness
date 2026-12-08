@@ -135,7 +135,7 @@ Forbidden: the live site (`{{LIVE_SITE_HOST}}`) and any copy, cache, archive or 
 - **Never force-push or rebase a branch that a review has been submitted on,** and never rewrite `main`. Add commits.
 - Never write to any repository except your two.
 - **Items.** Question, bug, `operator-request` and `review-finding` items are GitHub issues in `{{OWNER}}/{{APP_REPO}}`. Tasks are in Beads.
-- Branch protection is not set. "Required" in this brief means you check the runs yourself before merging.
+- **`main` requires the commit status `merge-gate`,** which GitHub sets on the head commit of each open pull request by judging the merge rule there (the shipped workflow `merge-gate.yml`). The operator's side adds that protection once your pipeline is on `main`; until then, and always, merge only on a `merge-gate` status of `success`. Never set that status yourself, by any means.
 
 ## How to work: the process skills
 
@@ -252,9 +252,9 @@ An infrastructure failure (a step named `infra:`) opens no item and is not red; 
 
 ## The merge rule
 
-Merge a pull request only when, on its head commit: CI is green; the new-target suite has passed (with the tiers on: the pull-request tier, and `main` is not red); the legacy job has passed for any spec the pull request changed; and the last scheduled legacy run on `main` is green. With the tiers on, the whole-suite result is checked after the merge, not before. After any new commit, wait again. Never merge with one of these jobs pending. The shipped command `node ci/merge-check.mjs <pull request number>` checks this rule: run it by itself, with none of its settings overridden, and merge only on exit status 0; never pipe its output into another command, which hides a refusal.
+Merge a pull request only when, on its head commit: CI is green; the new-target suite has passed (with the tiers on: the pull-request tier, and `main` is not red); the legacy job has passed for any spec the pull request changed; and the last scheduled legacy run on `main` is green. With the tiers on, the whole-suite result is checked after the merge, not before. After any new commit, wait again. Never merge with one of these jobs pending. **What decides is the status `merge-gate` on the head commit,** set on GitHub from the default branch's copy of the rule: merge only when it is `success` for that commit. The shipped command `node ci/merge-check.mjs <pull request number>` reports the same rule and says why a pull request may not merge; it is a convenience and decides nothing. Run it by itself, with none of its settings overridden, and never pipe its output into another command, which hides a refusal.
 
-- **Starting cases.** Before the pipeline exists, document pull requests merge without it. Until a scheduled run has completed, a missing one counts as green.
+- **Starting cases.** Before the pipeline exists, document pull requests merge without it, and nothing sets `merge-gate`. Until a scheduled run has completed, a missing one counts as green.
 - **When the last scheduled run is red** (infrastructure failures apart), only the fix may merge, and only on a `parity-full` pass of its own head.
 - **The last code change.** "The last code commit" is the last commit that changes anything outside `docs/`, `AGENTS.md`, `CLAUDE.md` and `FINAL-REPORT.md`. Its pull request must pass `parity-full` on its head. Later pull requests that touch only those paths need CI and the new-target suite, nothing more.
 

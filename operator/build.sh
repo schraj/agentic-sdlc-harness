@@ -17,6 +17,8 @@
 #                                 logged as review-design, apart from come-backs)
 #   ./build.sh ask    RUN "QUESTION"   ask the building agent one question; it is told to change nothing
 #   ./build.sh status RUN          sessions, how the last one ended, open questions, interventions
+#   ./build.sh protect RUN         require the status merge-gate on main, once the build has merged its pipeline
+#                                  (also done by itself at each resume)
 #   ./build.sh snapshot RUN [LABEL]  save both repositories as they are now (also taken by itself at every gate)
 #   FROM=RUN1 AT=LABEL ./build.sh setup RUN2   a replay: RUN2 starts from RUN1's snapshot LABEL (see README.md)
 #   ./build.sh close  RUN          exports, archive, clear the arm user, legacy check, stop the VM (LEGACY_ENV=server)
@@ -73,7 +75,7 @@ ghu()    { env -u GH_TOKEN gh "$@"; }   # always the operator's own login, never
 cmd="${1:-}"; RUN="${2:-}"
 [ "$cmd" = auth ] && RUN="${RUN:-auth}"
 [ "$RUN" = "-" ] && RUN=auth
-[ -n "$cmd" ] && [ -n "$RUN" ] || { sed -n '6,25p' "$0"; exit 2; }
+[ -n "$cmd" ] && [ -n "$RUN" ] || { sed -n '6,27p' "$0"; exit 2; }
 case "$RUN" in -*|*/*|.*|*[!a-z0-9-]*) die "bad run name: $RUN (lowercase letters, digits, hyphens)";; esac
 shift 2
 OPS="$HERE/$RUN"; LOGS="$OPS/logs"; IV="$OPS/interventions.tsv"
@@ -251,8 +253,28 @@ wait_answers() { # SINCE [ISSUE_URL...] : the given items, or every open item la
   done
 }
 
+protect_main() { # require the status `merge-gate` on main, once the workflow that sets it is there
+  # Not run from this repository as-is. The protection cannot be set at setup: the first commit goes straight to main
+  # and the document pull requests before the pipeline have no workflow to set the status, so a protected main would
+  # refuse them all. It is set here, with the operator's login (the builder's App cannot change branch protection),
+  # at the first session start after merge-gate.yml has reached main, and by `./build.sh protect RUN` at any time.
+  # Until then the builder reads the status itself, as the brief says.
+  local app="$APP" have
+  ghu api "repos/$app/contents/.github/workflows/merge-gate.yml?ref=main" >/dev/null 2>&1 || { echo "   main is not protected yet: merge-gate.yml is not on main"; return 0; }
+  have=$(ghu api "repos/$app/branches/main/protection/required_status_checks" --jq '.contexts | join(",")' 2>/dev/null) || have=""
+  case ",$have," in *,merge-gate,*) echo "   main already requires the status merge-gate"; return 0;; esac
+  if [ -n "$DRY" ]; then echo "   would protect main in $app: required status merge-gate"; return 0; fi
+  # enforce_admins false: the owner can still merge by hand. No required reviews: the reviewer's approval is part of
+  # the merge rule, where it applies. strict false: the rule judges the head commit, not whether it is up to date.
+  printf '%s' '{"required_status_checks":{"strict":false,"contexts":["merge-gate"]},"enforce_admins":false,"required_pull_request_reviews":null,"restrictions":null}' \
+    | ghu api -X PUT "repos/$app/branches/main/protection" --input - >/dev/null \
+    && echo "   main in $app now requires the status merge-gate" \
+    || echo "   WARNING: could not protect main in $app; run ./build.sh protect $RUN, or set it by hand (required status: merge-gate)"
+}
+
 run_session() { # MODE(first|resume) MESSAGE ; sets SESSION, KIND, DETAIL
   local mode="$1" msg="$2"
+  [ "$mode" = first ] || protect_main || true
   SESSION="$(next_session)"; mkdir -p "$LOGS"
   echo "$(now)  session $SESSION ($mode) started; stream in $LOGS/session-$SESSION.jsonl"
   # Passwordless if the sudoers rule from setup is in place; otherwise sudo asks. No -i here: with -i sudo runs
@@ -507,8 +529,12 @@ do_setup() {
     else reviewer_installation "$APP" || die "could not set the reviewer App's installation"; fi
   fi
 
-  say "3. repository variables"
+  say "3. repository variables, and the reviewer's logins as a secret"
   [ -z "$REVIEWER_APP_LOGIN" ] || x ghu variable set REVIEWER_LOGINS -R "$APP" -b "$REVIEWER_APP_LOGIN"
+  # The gates read the secret before the variable: the builder's App can set variables, not secrets. The variable
+  # stays so that the builder can read who the reviewer is. Not run from this repository as-is.
+  [ -z "$REVIEWER_APP_LOGIN" ] || x ghu secret set REVIEWER_LOGINS -R "$APP" -b "$REVIEWER_APP_LOGIN"
+  [ -n "$REVIEWER_APP_LOGIN" ] || echo "   WARNING: no REVIEWER_APP_LOGIN, so no login's approval counts: the merge gate will refuse every change to a gate, an exception or a pending allowance"
   for r in "$APP" "$NOTES"; do
     x ghu variable set AGENT_LOGINS  -R "$r" -b "$AGENT_APP_LOGIN"
     x ghu variable set PARITY_RUNNER -R "$r" -b "$PARITY_RUNNER"
@@ -972,5 +998,6 @@ case "$cmd" in
   status) do_status;;
   snapshot) case "${1:-manual}" in *[!a-z0-9-]*) die "bad label";; esac; snap "${1:-manual}";;
   close)  do_close;;
+  protect) protect_main;;
   *) die "unknown command: $cmd";;
 esac

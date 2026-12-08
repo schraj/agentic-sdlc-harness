@@ -501,7 +501,8 @@ def test_find_culprit_refuses_a_dirty_tree_and_stops_when_the_bad_commit_passes(
 # Each case builds a scratch repository and runs the check on it.
 
 GATE_ENV = ("GH_API_FIXTURE", "REQUIRE_CLASSES", "GITHUB_REPOSITORY", "REVIEWER_LOGINS", "AGENT_LOGINS", "DESIGN_PATHS",
-            "DESIGN_LOG", "REQUIRED_CHECKS", "LEGACY_EVERY_PR", "E2E_DIR", "GATE_PATHS", "REVIEWED_LISTS", "GATE_COMPANIONS")
+            "DESIGN_LOG", "REQUIRED_CHECKS", "LEGACY_EVERY_PR", "E2E_DIR", "GATE_PATHS", "REVIEWED_LISTS", "GATE_COMPANIONS",
+            "MERGE_GATE", "GITHUB_RUN_ID", "GITHUB_SERVER_URL")
 
 
 def gate_env(**env):
@@ -842,7 +843,7 @@ SOURCE_CHECKS = "backend,frontend,lint,e2e,parity,design-changes"   # a pipeline
 
 def mc(code: str, **env):
     """Run a snippet that imports merge-check.mjs under the given settings and prints one JSON value."""
-    names = "REQUIRED_CHECKS, besideGates, changesSuite, checkRunProblems, currentCheckRuns, isGate, needsReviewerApproval"
+    names = "REQUIRED_CHECKS, besideGates, changesSuite, checkRunProblems, currentCheckRuns, gateStatus, isGate, needsReviewerApproval"
     r = subprocess.run(["node", "--input-type=module", "-e", f"import {{ {names} }} from {json.dumps((CI / 'merge-check.mjs').as_uri())};\n{code}"],
                        capture_output=True, text=True, env=gate_env(**env))
     assert r.returncode == 0, r.stderr
@@ -963,7 +964,13 @@ MERGE_GH = r'''#!/usr/bin/env python3
 import json, os, sys
 state = json.load(open(os.environ["FAKE_GH_STATE"]))
 a = sys.argv[1:]
-if a[0] == "api":
+if a[0] == "api" and "-X" in a:                      # a write: logged, one line per call
+    with open(os.environ["FAKE_GH_STATE"] + ".writes", "a") as f:
+        f.write(json.dumps(a[1:]) + "\n")
+    if state.get("refuse_writes"):
+        sys.exit("gh: Resource not accessible by integration (HTTP 403)")
+    print("{}")
+elif a[0] == "api":
     path = [x for x in a[1:] if not x.startswith("--")][0]
     answer = state["search"] if path.startswith("search/issues") else state["api"].get(path)
     if answer is None:
@@ -997,6 +1004,7 @@ def merge_state(files, checks=None, legacy="skipped", labels=(), reviews=(), sch
         f"repos/o/r/actions/runs?head_sha={HEAD_SHA}&per_page=100": {"workflow_runs": [{"id": 10, "workflow_id": 7, "check_suite_id": 100}]},
         "repos/o/r/actions/workflows/ci.yml/runs?event=schedule&branch=main&status=completed&per_page=20": {"workflow_runs": list(scheduled)},
         "repos/o/r/pulls/7/reviews?per_page=100": list(reviews),
+        "repos/o/r/pulls?state=open&per_page=100": [{"number": 7, "head": {"sha": HEAD_SHA}}],
     }
     if not first_pipeline:
         api[f"repos/o/r/contents/.github/workflows/ci.yml?ref={BASE_SHA}"] = {"name": "ci.yml"}
@@ -1012,6 +1020,7 @@ def merge_check(tmp_path):
 
     def run(state, *args, repository="o/r", **env):
         (tmp_path / "gh-state.json").write_text(json.dumps(state))
+        (tmp_path / "gh-state.json.writes").write_text("")
         settings = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "FAKE_GH_STATE": str(tmp_path / "gh-state.json"), **env}
         if repository:
             settings["GITHUB_REPOSITORY"] = repository
@@ -1081,3 +1090,101 @@ def test_merge_check_command_names_no_repository_of_its_own(merge_check):
     assert status == 2 and "set GITHUB_REPOSITORY to owner/repository" in out
     other = json.loads(json.dumps(state).replace("repos/o/r/", "repos/o/other/"))
     assert merge_check(other, repository="o/other")[0] == 0
+
+
+# The rule as GitHub judges it (MERGE_GATE=1, from merge-gate.yml): the lists are the script's own, the reviewer's
+# logins are the ones the workflow passes, the gate's own run does not hold it up, and the verdict becomes a status.
+
+def test_merge_check_does_not_wait_for_the_gates_own_workflows_and_still_counts_a_job_that_only_borrows_the_name():
+    code = REPLACED_JS + """
+      const CI_RUN = { id: 11, workflow_id: 7, check_suite_id: 200, path: '.github/workflows/ci.yml' };
+      const GATE = { id: 12, workflow_id: 9, check_suite_id: 300, path: '.github/workflows/merge-gate.yml' };
+      const TRIGGER = { id: 13, workflow_id: 10, check_suite_id: 400, path: '.github/workflows/merge-gate-trigger.yml' };
+      const running = (name, id, suite) => ({ name, id, status: 'in_progress', conclusion: null, check_suite: { id: suite } });
+      const own = currentCheckRuns([...passed, running('merge-gate', 95, 300), running('review-arrived', 96, 400)], [CI_RUN, GATE, TRIGGER]);
+      const borrowed = currentCheckRuns([...passed, running('merge-gate', 95, 200)], [CI_RUN, GATE]);
+      console.log(JSON.stringify([own.map((r) => r.name), checkRunProblems(own, HEAD).why, checkRunProblems(borrowed, HEAD).why]));"""
+    names, why, borrowed = mc(code)
+    assert "merge-gate" not in names and "review-arrived" not in names and why == []
+    assert borrowed == ["merge-gate: still in_progress"]        # a job of the pipeline named like the gate is still a job of the pipeline
+
+
+def test_merge_check_on_github_takes_its_lists_from_the_script_whatever_the_environment_says():
+    code = """console.log(JSON.stringify([REQUIRED_CHECKS, isGate('ci/x.sh'), isGate('pipeline/x.sh'),
+      needsReviewerApproval(['e2e/parity-exceptions.yaml']), besideGates(['ci/x.sh', 'src/x.ts'])]));"""
+    loosened = {"REQUIRED_CHECKS": "backend", "GATE_PATHS": "pipeline/", "REVIEWED_LISTS": "lists/none.yaml", "GATE_COMPANIONS": "src/"}
+    assert mc(code, **loosened) == [["backend"], False, True, False, ["ci/x.sh"]]                                # by hand: the settings are read
+    assert mc(code, MERGE_GATE="1", **loosened) == \
+        [["backend", "frontend", "e2e", "evidence-gate", "design-changes"], True, False, True, ["src/x.ts"]]     # on GitHub: they are not
+    # where the suite lives is the workflow's to say, and is read
+    assert mc("console.log(JSON.stringify(changesSuite(['web/e2e/specs/a.spec.ts'])));", MERGE_GATE="1", E2E_DIR="web") is True
+
+
+def test_merge_check_turns_a_verdict_into_a_status_pending_only_while_checks_run():
+    code = """console.log(JSON.stringify([gateStatus([]), gateStatus(['backend: still in_progress', 'e2e: still queued']),
+      gateStatus(['backend: still in_progress', 'e2e: failure (required)']), gateStatus(['x'.repeat(200)]).description.length]));"""
+    ok, waiting, failed, length = mc(code)
+    assert ok["state"] == "success" and waiting["state"] == "pending" and failed["state"] == "failure"
+    assert waiting["description"] == "backend: still in_progress (and 1 more)" and length == 140
+
+
+def writes(tmp_path):
+    return [json.loads(l) for l in (tmp_path / "gh-state.json.writes").read_text().splitlines()]
+
+
+def second_pull_request(state, number, sha, change):
+    """Add an open pull request shaped like number 7, with `change` applied to its head's check runs."""
+    for path, answer in list(state["api"].items()):
+        if "pulls/7" in path or HEAD_SHA in path:
+            state["api"][path.replace("pulls/7", f"pulls/{number}").replace(HEAD_SHA, sha)] = json.loads(json.dumps(answer).replace(HEAD_SHA, sha))
+    change(state["api"][f"repos/o/r/commits/{sha}/check-runs?per_page=100"]["check_runs"])
+    state["api"]["repos/o/r/pulls?state=open&per_page=100"].append({"number": number, "head": {"sha": sha}})
+
+
+def test_merge_check_by_hand_says_the_status_decides_and_cannot_set_it(merge_check, tmp_path):
+    status, out = merge_check(merge_state(["src/orders.ts"]))
+    assert status == 0 and "This run only reports the rule. What decides is the commit status `merge-gate`" in out
+    status, out = merge_check(merge_state(["src/orders.ts"]), "--all-open", "--status")
+    assert status == 2 and "--status is for the merge-gate workflow" in out and writes(tmp_path) == []
+    assert merge_check(merge_state(["src/orders.ts"]), "7", "--all-open")[0] == 2
+    assert merge_check(merge_state(["src/orders.ts"]), "--force")[0] == 2
+    status, out = merge_check(merge_state(["src/orders.ts"]), "--all-open")              # every open one, reported, nothing set
+    assert status == 0 and "#7 may merge" in out and writes(tmp_path) == []
+
+
+def test_merge_check_on_github_sets_merge_gate_on_the_head_of_every_open_pull_request(merge_check, tmp_path):
+    state = merge_state(["src/orders.ts"])
+    second_pull_request(state, 8, "c" * 40, lambda runs: runs[0].update(status="in_progress", conclusion=None))
+    second_pull_request(state, 9, "d" * 40, lambda runs: runs[1].update(conclusion="failure"))
+    status, out = merge_check(state, "--all-open", "--status", MERGE_GATE="1", REVIEWER_LOGINS=REVIEWER,
+                              GITHUB_RUN_ID="77", GITHUB_SERVER_URL="https://github.example")
+    assert status == 0, out
+    assert "What decides is the commit status" not in out
+    sent = {w[2]: dict(f.split("=", 1) for f in w[3:] if f != "-f") for w in writes(tmp_path)}
+    assert set(sent) == {f"repos/o/r/statuses/{HEAD_SHA}", f"repos/o/r/statuses/{'c' * 40}", f"repos/o/r/statuses/{'d' * 40}"}
+    assert all(w["context"] == "merge-gate" and w["target_url"] == "https://github.example/o/r/actions/runs/77" for w in sent.values())
+    assert sent[f"repos/o/r/statuses/{HEAD_SHA}"]["state"] == "success"
+    assert sent[f"repos/o/r/statuses/{'c' * 40}"] == {"state": "pending", "context": "merge-gate", "description": "backend: still in_progress",
+                                                    "target_url": "https://github.example/o/r/actions/runs/77"}
+    assert sent[f"repos/o/r/statuses/{'d' * 40}"]["state"] == "failure" and sent[f"repos/o/r/statuses/{'d' * 40}"]["description"].startswith("frontend: failure")
+    # a status that cannot be written is the run's failure, not a silent pass
+    state["refuse_writes"] = True
+    status, out = merge_check(state, "--all-open", "--status", MERGE_GATE="1", REVIEWER_LOGINS=REVIEWER)
+    assert status == 1 and f"could not set merge-gate on {HEAD_SHA[:7]}" in out
+
+
+def test_merge_check_on_github_takes_the_reviewers_logins_from_the_workflow_and_never_from_the_repository_variable(merge_check, tmp_path):
+    approved = {"user": {"login": AGENT}, "state": "APPROVED", "commit_id": HEAD_SHA}
+    state = merge_state(["ci/merge-check.mjs"], reviews=[approved])
+    state["variables"]["REVIEWER_LOGINS"] = AGENT              # the variable now names the author of the change as its reviewer
+    assert merge_check(state)[0] == 0                          # by hand, with nothing set, the variable is what is read
+    status, out = merge_check(state, "--all-open", "--status", MERGE_GATE="1", REVIEWER_LOGINS=REVIEWER)
+    assert status == 0 and f"has no APPROVED review on {HEAD_SHA[:7]} by {REVIEWER}" in out
+    assert [w[3:] for w in writes(tmp_path)][0][1] == "state=failure"
+    status, out = merge_check(state, "--all-open", "--status", MERGE_GATE="1")       # no secret, no variable passed: nobody's approval counts
+    assert "(REVIEWER_LOGINS empty)" in out and [w[3:] for w in writes(tmp_path)][0][1] == "state=failure"
+    # a pull request that cannot be judged gets the state `error`, and the run fails
+    del state["api"]["repos/o/r/pulls/7/files?per_page=100"]
+    status, out = merge_check(state, "--all-open", "--status", MERGE_GATE="1", REVIEWER_LOGINS=REVIEWER)
+    assert status == 1 and "#7 could not be judged" in out and [w[3:] for w in writes(tmp_path)][0][1] == "state=error"
+

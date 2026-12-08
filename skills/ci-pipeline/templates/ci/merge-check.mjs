@@ -2,6 +2,11 @@
 // The merge rule (the brief, "The merge rule"), checked for one pull request. Run it by itself and act on its exit
 // status: 0 may merge, 1 may not (it prints why), 2 usage.
 //   node ci/merge-check.mjs <pull request number>
+// What decides a merge is the commit status `merge-gate` on the pull request's head commit, which the workflow
+// .github/workflows/merge-gate.yml sets by running this script on GitHub, from the default branch:
+//   MERGE_GATE=1 node ci/merge-check.mjs --all-open --status
+// judges every open pull request and writes the status on each head: success, failure (the first reason), or pending
+// while a check is still running. A run by hand reports the same rule and sets nothing.
 // Checks, on the pull request's head commit:
 //   1. every check run has completed, none failed or was cancelled, and the required ones (REQUIRED_CHECKS) passed;
 //      only the newest workflow run of each workflow on the head counts (a run that a newer run on the same commit
@@ -22,9 +27,15 @@
 //      .github/workflows/ci.yml). The exceptions file and the pending allow-list are not gates here: an entry travels
 //      with the spec it names, in the work item's pull request (the brief, "The merge rule"), and needs only the
 //      review of rule 5.
-// Settings (env), each a comma-separated list unless said otherwise; unset or empty means the default below:
+// Settings (env), each a comma-separated list unless said otherwise; unset or empty means the default below.
+// Who can set them: whoever runs the script. So under MERGE_GATE=1 the four lists (REQUIRED_CHECKS, GATE_PATHS,
+// REVIEWED_LISTS, GATE_COMPANIONS) are not read from the environment at all: the defaults in this file stand, and a
+// project that needs others changes them here, in a gate pull request the reviewer approves. E2E_DIR and
+// LEGACY_EVERY_PR are read, because the workflow file on the default branch sets them; REVIEWER_LOGINS is read from
+// the environment only (the workflow passes the repository secret), never looked up as a repository variable.
+//   MERGE_GATE         `1` on GitHub, set by the merge-gate workflow
 //   GITHUB_REPOSITORY  owner/repository; unset: the repository of the current checkout (`gh repo view`)
-//   REVIEWER_LOGINS    the reviewer's logins; unset: the repository variable of that name
+//   REVIEWER_LOGINS    the reviewer's logins; unset, by hand only: the repository variable of that name
 //   REQUIRED_CHECKS    rule 1: the check runs that must have passed
 //   LEGACY_EVERY_PR    rule 2: `on` when every pull request must have a passing legacy job
 //   E2E_DIR            the folder that holds e2e/ and the Playwright config ('.' by default), as in the workflow
@@ -35,7 +46,10 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+/** On GitHub, for the status that decides: the lists below are this file's, whatever the environment says. */
+export const MERGE_GATE = (process.env.MERGE_GATE ?? '').trim() === '1';
 const setting = (name, dflt) => {
+  if (MERGE_GATE) return dflt;
   const v = (process.env[name] ?? '').split(',').map((s) => s.trim()).filter(Boolean);
   return v.length ? v : dflt;
 };
@@ -59,14 +73,27 @@ export const changesSuite = (files) => files.some((f) => f.startsWith(`${ROOT}e2
  * run on every pull request; `parity` is not among them because those templates compare only when the whole legacy
  * suite ran. */
 export const REQUIRED_CHECKS = setting('REQUIRED_CHECKS', ['backend', 'frontend', 'e2e', 'evidence-gate', 'design-changes']);
+/** The workflows that judge and say nothing about the code: the gate itself, which would otherwise wait for its own
+ * run to finish, and the workflow that only starts it after a review. Named by their file, never by a job's name. */
+export const GATE_WORKFLOWS = ['.github/workflows/merge-gate.yml', '.github/workflows/merge-gate-trigger.yml'];
 /** Rule 1: the head's check runs less those of a workflow run that a newer run of the same workflow on the head
- * replaced. Check runs that belong to no workflow run (another app) are kept. */
+ * replaced, and less those of the gate's own workflows. Check runs that belong to no workflow run (another app) are
+ * kept. */
 export function currentCheckRuns(checkRuns, workflowRuns) {
   const newest = new Map();
   for (const w of workflowRuns) if (!newest.has(w.workflow_id) || newest.get(w.workflow_id).id < w.id) newest.set(w.workflow_id, w);
   const current = new Set([...newest.values()].map((w) => w.check_suite_id));
-  const superseded = new Set(workflowRuns.map((w) => w.check_suite_id).filter((id) => !current.has(id)));
-  return checkRuns.filter((r) => !superseded.has(r.check_suite?.id));
+  const dropped = new Set(workflowRuns.filter((w) => !current.has(w.check_suite_id) || GATE_WORKFLOWS.includes(w.path)).map((w) => w.check_suite_id));
+  return checkRuns.filter((r) => !dropped.has(r.check_suite?.id));
+}
+/** The commit status for a verdict: pending while the only reasons are checks still running, else failure with the
+ * first reason. The description is cut to GitHub's limit of 140 characters. */
+export function gateStatus(why) {
+  const cut = (t) => (t.length > 140 ? `${t.slice(0, 137)}...` : t);
+  if (!why.length) return { state: 'success', description: 'every rule of the merge rule holds' };
+  const more = why.length > 1 ? ` (and ${why.length - 1} more)` : '';
+  const waiting = why.every((w) => /: still \w+$/.test(w));
+  return { state: waiting ? 'pending' : 'failure', description: cut(`${why[0]}${more}`) };
 }
 /** Rule 1, over the head's check runs: the latest run of each name; why it may not merge (empty when it may). */
 export function checkRunProblems(runs, head) {
@@ -86,72 +113,106 @@ export function checkRunProblems(runs, head) {
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {
-  const pr = process.argv[2];
-  if (!/^\d+$/.test(pr ?? '')) { console.error('usage: merge-check.mjs <pull request number>'); process.exit(2); }
+  const args = process.argv.slice(2);
+  const allOpen = args.includes('--all-open'), setStatus = args.includes('--status');
+  const given = args.filter((a) => !a.startsWith('--'));
+  const usage = 'usage: merge-check.mjs <pull request number> | --all-open [--status]';
+  if (args.some((a) => a.startsWith('--') && !['--all-open', '--status'].includes(a))) { console.error(usage); process.exit(2); }
+  if (allOpen ? given.length : given.length !== 1 || !/^\d+$/.test(given[0])) { console.error(usage); process.exit(2); }
+  if (setStatus && !MERGE_GATE) { console.error('merge-check.mjs: --status is for the merge-gate workflow (MERGE_GATE=1); by hand the script only reports'); process.exit(2); }
   const repo = (process.env.GITHUB_REPOSITORY || (() => {
     try { return execFileSync('gh', ['repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); } catch { return ''; }
   })()).trim();
   if (!/^[\w.-]+\/[\w.-]+$/.test(repo)) { console.error('merge-check.mjs: set GITHUB_REPOSITORY to owner/repository, or run it in a checkout that `gh repo view` can name'); process.exit(2); }
   const api = (p) => JSON.parse(execFileSync('gh', ['api', '--paginate', '--slurp', p], { encoding: 'utf8' })).flatMap((x) => x.check_runs ?? x.workflow_runs ?? x);
   const one = (p) => JSON.parse(execFileSync('gh', ['api', p], { encoding: 'utf8' }));
-  const reviewers = (process.env.REVIEWER_LOGINS || execFileSync('gh', ['variable', 'get', 'REVIEWER_LOGINS', '-R', repo], { encoding: 'utf8' }))
+  const reviewers = (process.env.REVIEWER_LOGINS || (MERGE_GATE ? '' : execFileSync('gh', ['variable', 'get', 'REVIEWER_LOGINS', '-R', repo], { encoding: 'utf8' })))
     .split(',').map((s) => s.trim()).filter(Boolean);
 
-  const why = [];
-  const p = one(`repos/${repo}/pulls/${pr}`);
-  const head = p.head.sha;
-  const labels = p.labels.map((l) => l.name);
-  const files = api(`repos/${repo}/pulls/${pr}/files?per_page=100`).map((f) => f.filename);
+  /** One pull request against the six rules: its head commit, and why it may not merge (empty when it may). */
+  const judge = (pr) => {
+    const why = [];
+    const p = one(`repos/${repo}/pulls/${pr}`);
+    const head = p.head.sha;
+    const labels = p.labels.map((l) => l.name);
+    const files = api(`repos/${repo}/pulls/${pr}/files?per_page=100`).map((f) => f.filename);
 
-  // 1
-  const runs = currentCheckRuns(api(`repos/${repo}/commits/${head}/check-runs?per_page=100`),
-    api(`repos/${repo}/actions/runs?head_sha=${head}&per_page=100`));
-  const rule1 = checkRunProblems(runs, head);
-  const latest = rule1.latest;
-  why.push(...rule1.why);
-  // 2
-  const legacyRuns = [...latest.values()].filter((r) => r.name.startsWith('parity-legacy'));
-  const legacyGreen = legacyRuns.length > 0 && legacyRuns.every((r) => r.conclusion === 'success');
-  const legacyState = legacyRuns.length ? `: ${legacyRuns.map((r) => `${r.name} ${r.conclusion ?? r.status}`).join(', ')}` : ' (no run)';
-  if (LEGACY_EVERY_PR) {
-    if (!legacyGreen) why.push(`the legacy job has not passed on ${head.slice(0, 7)}${legacyState}`);
-  } else if (changesSuite(files) && !legacyGreen) why.push(`the pull request changes the suite and the legacy job has not passed on ${head.slice(0, 7)}${legacyState}`);
-  // 3
-  const infraOnly = (run) => {
-    const jobs = one(`repos/${repo}/actions/runs/${run.id}/jobs?per_page=100`).jobs;
-    return jobs.some((j) => (j.steps ?? []).some((s) => s.conclusion === 'failure' && /^infra:/.test(s.name)));
-  };
-  const sched = api(`repos/${repo}/actions/workflows/ci.yml/runs?event=schedule&branch=main&status=completed&per_page=20`)
-    .find((r) => r.conclusion !== 'skipped' && (r.conclusion === 'success' || !infraOnly(r)));
-  if (sched && sched.conclusion !== 'success') {
-    if (!(labels.includes('parity-full') && legacyGreen)) why.push(`the last scheduled run on main is ${sched.conclusion} (${sched.html_url}): only the fix may merge, labelled parity-full with a passing legacy job on its head`);
-  }
-  // 4
-  const broken = one(`search/issues?q=${encodeURIComponent(`repo:${repo} is:issue is:open in:title "BROKEN: main is red"`)}`).items;
-  if (broken.length && !labels.includes('fixes-main')) why.push(`main is red (#${broken.map((i) => i.number).join(', #')}); only a pull request labelled fixes-main may merge`);
-  // 5
-  if (needsReviewerApproval(files)) {
-    const reviews = api(`repos/${repo}/pulls/${pr}/reviews?per_page=100`);
-    const ok = reviews.some((r) => reviewers.includes(r.user.login) && r.state === 'APPROVED' && r.commit_id === head);
-    if (!ok) why.push(`the pull request changes a gate, the exceptions file or the pending allow-list and has no APPROVED review on ${head.slice(0, 7)} by ${reviewers.join(' or ') || '(REVIEWER_LOGINS empty)'}`);
-  }
-  // 6
-  const firstPipeline = (() => {
-    // Exempt only when the base certainly has no workflow (404); any other failure (a rate limit) is not an exemption.
-    try { execFileSync('gh', ['api', `repos/${repo}/contents/.github/workflows/ci.yml?ref=${p.base.sha}`], { stdio: 'pipe' }); return false; } catch (e) {
-      if (/HTTP 404/.test(String(e.stderr ?? ''))) return true;
-      throw new Error(`could not tell whether the base has a pipeline: ${String(e.stderr ?? e).trim()}`, { cause: e });
+    // 1
+    const runs = currentCheckRuns(api(`repos/${repo}/commits/${head}/check-runs?per_page=100`),
+      api(`repos/${repo}/actions/runs?head_sha=${head}&per_page=100`));
+    const rule1 = checkRunProblems(runs, head);
+    const latest = rule1.latest;
+    why.push(...rule1.why);
+    // 2
+    const legacyRuns = [...latest.values()].filter((r) => r.name.startsWith('parity-legacy'));
+    const legacyGreen = legacyRuns.length > 0 && legacyRuns.every((r) => r.conclusion === 'success');
+    const legacyState = legacyRuns.length ? `: ${legacyRuns.map((r) => `${r.name} ${r.conclusion ?? r.status}`).join(', ')}` : ' (no run)';
+    if (LEGACY_EVERY_PR) {
+      if (!legacyGreen) why.push(`the legacy job has not passed on ${head.slice(0, 7)}${legacyState}`);
+    } else if (changesSuite(files) && !legacyGreen) why.push(`the pull request changes the suite and the legacy job has not passed on ${head.slice(0, 7)}${legacyState}`);
+    // 3
+    const infraOnly = (run) => {
+      const jobs = one(`repos/${repo}/actions/runs/${run.id}/jobs?per_page=100`).jobs;
+      return jobs.some((j) => (j.steps ?? []).some((s) => s.conclusion === 'failure' && /^infra:/.test(s.name)));
+    };
+    const sched = api(`repos/${repo}/actions/workflows/ci.yml/runs?event=schedule&branch=main&status=completed&per_page=20`)
+      .find((r) => r.conclusion !== 'skipped' && (r.conclusion === 'success' || !infraOnly(r)));
+    if (sched && sched.conclusion !== 'success') {
+      if (!(labels.includes('parity-full') && legacyGreen)) why.push(`the last scheduled run on main is ${sched.conclusion} (${sched.html_url}): only the fix may merge, labelled parity-full with a passing legacy job on its head`);
     }
-  })();
-  if (files.some(isGate) && !firstPipeline) {
-    const others = besideGates(files);
-    if (others.length) why.push(`the pull request changes a gate and also changes ${others.join(', ')}; a gate change changes nothing else`);
-  }
+    // 4
+    const broken = one(`search/issues?q=${encodeURIComponent(`repo:${repo} is:issue is:open in:title "BROKEN: main is red"`)}`).items;
+    if (broken.length && !labels.includes('fixes-main')) why.push(`main is red (#${broken.map((i) => i.number).join(', #')}); only a pull request labelled fixes-main may merge`);
+    // 5
+    if (needsReviewerApproval(files)) {
+      const reviews = api(`repos/${repo}/pulls/${pr}/reviews?per_page=100`);
+      const ok = reviews.some((r) => reviewers.includes(r.user.login) && r.state === 'APPROVED' && r.commit_id === head);
+      if (!ok) why.push(`the pull request changes a gate, the exceptions file or the pending allow-list and has no APPROVED review on ${head.slice(0, 7)} by ${reviewers.join(' or ') || '(REVIEWER_LOGINS empty)'}`);
+    }
+    // 6
+    const firstPipeline = (() => {
+      // Exempt only when the base certainly has no workflow (404); any other failure (a rate limit) is not an exemption.
+      try { execFileSync('gh', ['api', `repos/${repo}/contents/.github/workflows/ci.yml?ref=${p.base.sha}`], { stdio: 'pipe' }); return false; } catch (e) {
+        if (/HTTP 404/.test(String(e.stderr ?? ''))) return true;
+        throw new Error(`could not tell whether the base has a pipeline: ${String(e.stderr ?? e).trim()}`, { cause: e });
+      }
+    })();
+    if (files.some(isGate) && !firstPipeline) {
+      const others = besideGates(files);
+      if (others.length) why.push(`the pull request changes a gate and also changes ${others.join(', ')}; a gate change changes nothing else`);
+    }
 
-  if (why.length) {
+    return { head, why };
+  };
+  const say = (pr, { head, why }) => {
+    if (!why.length) { console.log(`#${pr} may merge (head ${head.slice(0, 7)}): every rule holds`); return; }
     console.log(`#${pr} may NOT merge (head ${head.slice(0, 7)}):`);
     for (const w of why) console.log(`  - ${w}`);
-    process.exit(1);
+  };
+
+  if (!allOpen) {
+    const verdict = judge(given[0]);
+    say(given[0], verdict);
+    if (!MERGE_GATE) console.log('This run only reports the rule. What decides is the commit status `merge-gate` on the head commit, which GitHub sets (.github/workflows/merge-gate.yml).');
+    process.exit(verdict.why.length ? 1 : 0);
   }
-  console.log(`#${pr} may merge (head ${head.slice(0, 7)}): every rule holds`);
+  // Every open pull request, so one run is enough whatever started it (a pipeline run that ended, a review, a label,
+  // main going red or green) and a run that was replaced in the queue loses nothing.
+  let failed = false;
+  const target = process.env.GITHUB_RUN_ID ? `${process.env.GITHUB_SERVER_URL ?? 'https://github.com'}/${repo}/actions/runs/${process.env.GITHUB_RUN_ID}` : '';
+  for (const open of api(`repos/${repo}/pulls?state=open&per_page=100`)) {
+    let verdict, status;
+    try { verdict = judge(String(open.number)); say(open.number, verdict); status = gateStatus(verdict.why); } catch (e) {
+      failed = true;
+      console.log(`#${open.number} could not be judged: ${String(e.stderr ?? e.message ?? e).trim()}`);
+      verdict = { head: open.head.sha }; status = { state: 'error', description: 'the merge rule could not be checked; see the merge-gate run' };
+    }
+    if (!setStatus) continue;
+    try {
+      execFileSync('gh', ['api', '-X', 'POST', `repos/${repo}/statuses/${verdict.head}`, '-f', `state=${status.state}`, '-f', 'context=merge-gate',
+        '-f', `description=${status.description}`, ...(target ? ['-f', `target_url=${target}`] : [])], { stdio: ['ignore', 'ignore', 'pipe'] });
+      console.log(`  merge-gate on ${verdict.head.slice(0, 7)}: ${status.state}`);
+    } catch (e) { failed = true; console.log(`  could not set merge-gate on ${verdict.head.slice(0, 7)}: ${String(e.stderr ?? e).trim()}`); }
+  }
+  process.exit(failed ? 1 : 0);
 }

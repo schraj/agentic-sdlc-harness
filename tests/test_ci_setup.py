@@ -143,7 +143,24 @@ def test_both_variants_carry_the_two_modes_the_alarm_and_the_one_e2e_check(tmp_p
         assert "  design-changes:\n    if: ${{ github.event_name == 'pull_request' }}\n" in wf, variant
         assert 'node ci/design-change-check.mjs --base "$BASE" --head "$HEAD"' in wf, variant
         assert "REQUIRE_CLASSES: ${{ vars.DESIGN_CLASSES_REQUIRED }}" in wf, variant
-        assert wf.count("REVIEWER_LOGINS: ${{ vars.REVIEWER_LOGINS }}") == 2, variant
+        # the gates read the reviewer's logins from the secret before the variable, which more accounts can set
+        assert wf.count("REVIEWER_LOGINS: ${{ secrets.REVIEWER_LOGINS || vars.REVIEWER_LOGINS }}") == 2, variant
+        assert "REVIEWER_LOGINS: ${{ vars.REVIEWER_LOGINS }}" not in wf, variant
+        # the merge rule is judged on GitHub: the gate runs the default branch's script on events that run the default
+        # branch's workflow, and a review reaches it only through the workflow that does nothing else
+        gate = (repo / ".github/workflows/merge-gate.yml").read_text()
+        trigger = (repo / ".github/workflows/merge-gate-trigger.yml").read_text()
+        assert "__" not in gate.replace("__PROCESS", "") and "__" not in trigger.replace("__PROCESS", ""), variant
+        assert "node ci/merge-check.mjs --all-open --status" in gate and 'MERGE_GATE: "1"' in gate
+        assert "workflows: [ci, merge-gate-trigger]" in gate and "pull_request_target:" in gate
+        assert "\n  pull_request:" not in gate and "pull_request_review" not in gate.split("\non:\n")[1], variant
+        assert "ref: \"${{ github.event.repository.default_branch }}\"" in gate and "statuses: write" in gate
+        assert "REVIEWER_LOGINS: ${{ secrets.REVIEWER_LOGINS || vars.REVIEWER_LOGINS }}" in gate
+        assert "pull_request_review:" in trigger and "permissions: {}" in trigger and "ci/" not in trigger
+        if shutil.which("actionlint"):
+            r = subprocess.run(["actionlint", ".github/workflows/merge-gate.yml", ".github/workflows/merge-gate-trigger.yml"],
+                               cwd=repo, capture_output=True, text=True)
+            assert r.returncode == 0, (variant, r.stdout)
         parity = wf[wf.index("\n  parity:\n"):wf.index("\n  design-changes:\n")]
         approvals = parity.index('ci/check-exception-approvals.py "$E2E_DIR/e2e/parity-exceptions.yaml" "$E2E_DIR/e2e/pending-allowed.yaml"')
         assert approvals < parity.index("parity.py"), variant
@@ -154,6 +171,21 @@ def test_both_variants_carry_the_two_modes_the_alarm_and_the_one_e2e_check(tmp_p
         if shutil.which("actionlint"):
             r = subprocess.run(["actionlint", ".github/workflows/ci.yml"], cwd=repo, capture_output=True, text=True)
             assert r.returncode == 0, (variant, r.stdout)
+
+
+def test_install_keeps_an_edited_gate_workflow_and_check_flags_a_missing_one(tmp_path):
+    make_app(tmp_path)
+    run(tmp_path, "install", *ARGS)
+    gate = tmp_path / ".github/workflows/merge-gate.yml"
+    gate.write_text(gate.read_text() + "# mine\n")
+    run(tmp_path, "install", *ARGS)
+    assert gate.read_text().endswith("# mine\n")
+    run(tmp_path, "install", *ARGS, "--force")
+    assert not gate.read_text().endswith("# mine\n")
+    (tmp_path / ".github/workflows/merge-gate-trigger.yml").unlink()
+    assert "merge-gate-trigger.yml missing: run install" in run(tmp_path, "check").stdout
+    (tmp_path / "ci/merge-check.mjs").unlink()
+    assert "merge-gate.yml runs ci/merge-check.mjs, which does not exist" in run(tmp_path, "check").stdout
 
 
 def test_check_flags_a_pipeline_script_the_workflow_runs_that_is_missing(tmp_path):

@@ -46,6 +46,9 @@ NODE_HOOKS = ("start-app.sh", "legacy-up.sh", "db-up.sh", "wait-db.sh")
 CI_SCRIPTS = ("e2e-plan.mjs", "select-pr-specs.mjs", "run-history.mjs", "red-main-issue.mjs", "red-main-report.mjs",
               "time-budget.mjs", "find-culprit.sh",
               "design-change-check.mjs", "check-exception-approvals.py", "merge-check.mjs")
+# The merge rule on GitHub, both variants: merge-gate.yml sets the status `merge-gate` that main requires, and
+# merge-gate-trigger.yml starts it when a review arrives.
+GATE_WORKFLOWS = ("merge-gate.yml", "merge-gate-trigger.yml")
 NON_PATH_ENV = {"DOTNET_NOLOGO", "DB_PASSWORD", "DATABASE_URL", "LEGACY_MEMBER_PASSWORD"}
 STUB = "is still the template stub"
 PM = {"npm": ("npm ci", "npm run"), "bun": ("bun install --frozen-lockfile", "bun run")}
@@ -59,7 +62,7 @@ def process_version() -> str:
     return f"{version}+{sha}"
 
 
-def render(a, version: str) -> str:
+def render(a, version: str, template: str = "") -> str:
     install, run = PM[a.pm]
     bun = "      - uses: oven-sh/setup-bun@v2\n" if a.pm == "bun" else ""
     subs = {
@@ -71,7 +74,7 @@ def render(a, version: str) -> str:
         "__SETUP_BUN__": bun, "__PM_INSTALL__": install, "__PM_RUN__": run,
         "__PARITY_REQUIREMENTS__": f"--requirements ${{{{ github.workspace }}}}/{a.requirements}" if a.requirements else "",
     }
-    text = (TEMPLATES / "workflows" / ("ci-node.yml" if a.backend == "node" else "ci.yml")).read_text()
+    text = (TEMPLATES / "workflows" / (template or ("ci-node.yml" if a.backend == "node" else "ci.yml"))).read_text()
     for k, v in subs.items():
         text = text.replace(k, v)
     return text
@@ -87,6 +90,13 @@ def cmd_install(a) -> int:
         wf.parent.mkdir(parents=True, exist_ok=True)
         wf.write_text(render(a, version))
         print(f"wrote {wf}")
+    for name in GATE_WORKFLOWS:
+        dst = wf.parent / name
+        if dst.exists() and not a.force:
+            print(f"exists, kept: {dst} (--force to replace)")
+            continue
+        dst.write_text(render(a, version, name))
+        print(f"wrote {dst}")
     for h in (NODE_HOOKS if a.backend == "node" else HOOKS):
         dst = repo / "ci" / h
         if dst.exists():
@@ -138,6 +148,17 @@ def cmd_check(a) -> int:
         for script in sorted(set(re.findall(r"\bci/[\w.-]+\.(?:mjs|sh|py)\b", text)) - {f"ci/{h}" for h in HOOKS + NODE_HOOKS}):
             if not (repo / script).is_file():
                 errs.append(f"ci.yml runs {script}, which does not exist: run install")
+    for name in GATE_WORKFLOWS:
+        gw = wf.parent / name
+        if not gw.is_file():
+            errs.append(f"{gw} missing: run install (main requires the status it sets)")
+            continue
+        left = sorted(set(re.findall(r"__[A-Z_]+__", gw.read_text())))
+        if left:
+            errs.append(f"{name}: placeholders left: {', '.join(left)}")
+        for script in sorted(set(re.findall(r"\bci/[\w.-]+\.(?:mjs|sh|py)\b", gw.read_text()))):
+            if not (repo / script).is_file():
+                errs.append(f"{name} runs {script}, which does not exist: run install")
     for h in (NODE_HOOKS if wf.is_file() and "Node back-end variant" in wf.read_text() else HOOKS):
         p = repo / "ci" / h
         if not p.is_file():
@@ -169,7 +190,8 @@ def cmd_check(a) -> int:
     if not (repo / ".agentic" / "VERSION").is_file():
         errs.append(".agentic/ not vendored: run install")
     if shutil.which("actionlint") and wf.is_file():
-        r = subprocess.run(["actionlint", str(wf)], capture_output=True, text=True)
+        r = subprocess.run(["actionlint", str(wf), *[str(wf.parent / n) for n in GATE_WORKFLOWS if (wf.parent / n).is_file()]],
+                           capture_output=True, text=True)
         if r.returncode:
             errs.append("actionlint:\n" + r.stdout.strip())
     else:

@@ -5,6 +5,13 @@ kind of observation that drove a change: a post-run check, a post-run review, an
 against what the agent did, the agent's own feedback, or the operator's experience at a gate.
 Versions 1 to 3 are not published; `brief.md` is version 5.
 
+## The merge rule is judged on GitHub (8 December 2026), not yet used in a run
+
+| Change | Evidence |
+|---|---|
+| What decides a merge is the commit status `merge-gate`, set on GitHub by the shipped workflow from the default branch's copy of the rule; `main` requires it. The command the builder runs by hand reports the same rule and decides nothing. "Branch protection is not set" is gone | In the last run the builder wrote the merge check itself and ran it itself before each merge. A review of the port shipped afterwards found its lists of required checks and gate paths, and the reviewer's logins, settable by whoever runs it: the party it is meant to hold |
+| The reviewer's logins are read from a repository secret before the variable | The builder's App can set repository variables; it cannot change secrets |
+
 ## Legacy is evidence, not the specification: version 5 (7 December 2026), not yet used in a run
 
 | Change | Evidence |
