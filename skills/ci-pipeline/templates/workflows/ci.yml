@@ -141,10 +141,27 @@ __SETUP_BUN__      - name: Build the app into out/backend and out/frontend
         env: { E2E_ENV: "${{ secrets.E2E_ENV }}" }
       - run: npm ci
         working-directory: ${{ env.E2E_DIR }}
+      # The browser download is cached by Playwright version: uncached, it took from 20 seconds to
+      # 8 minutes in the same hour and once hit the limit. A version change misses once.
+      - id: pw
+        name: "infra: Playwright version"
+        run: echo "version=$(npx playwright --version | tr -dc '0-9.')" >> "$GITHUB_OUTPUT"
+        working-directory: ${{ env.E2E_DIR }}
+      - id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.pw.outputs.version }}-chromium
       - id: browsers
         name: "infra: browsers"
+        if: ${{ steps.pw-cache.outputs.cache-hit != 'true' }}
         timeout-minutes: 10
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install chromium
+        working-directory: ${{ env.E2E_DIR }}
+      - id: browser-packages
+        name: "infra: browser system packages"   # apt; not cached, and quick on a hosted runner
+        timeout-minutes: 5
+        run: npx playwright install-deps chromium
         working-directory: ${{ env.E2E_DIR }}
       - id: app
         # Not infra: it migrates and seeds too, so its failure is the code's.
@@ -158,7 +175,7 @@ __SETUP_BUN__      - name: Build the app into out/backend and out/frontend
           PLAYWRIGHT_JUNIT_OUTPUT_FILE: "${{ github.workspace }}/reports/e2e/junit.xml"
       - if: ${{ !cancelled() }}
         run: node ci/time-budget.mjs reports/e2e/junit.xml
-      - if: ${{ failure() && (steps.browsers.outcome == 'failure' || steps.app.outcome == 'failure') }}
+      - if: ${{ failure() && (steps.browsers.outcome == 'failure' || steps.browser-packages.outcome == 'failure' || steps.app.outcome == 'failure') }}
         run: |
           echo "::error title=infrastructure::the environment did not start; this is not a test result: run it again"
           echo "**Infrastructure failure:** the environment did not start; not a test result." >> "$GITHUB_STEP_SUMMARY"
@@ -197,10 +214,27 @@ __SETUP_BUN__      - name: Build the app into out/backend and out/frontend
         env: { E2E_ENV: "${{ secrets.E2E_ENV }}" }
       - run: npm ci
         working-directory: ${{ env.E2E_DIR }}
+      # The browser download is cached by Playwright version: uncached, it took from 20 seconds to
+      # 8 minutes in the same hour and once hit the limit. A version change misses once.
+      - id: pw
+        name: "infra: Playwright version"
+        run: echo "version=$(npx playwright --version | tr -dc '0-9.')" >> "$GITHUB_OUTPUT"
+        working-directory: ${{ env.E2E_DIR }}
+      - id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.pw.outputs.version }}-chromium
       - id: browsers
         name: "infra: browsers"
+        if: ${{ steps.pw-cache.outputs.cache-hit != 'true' }}
         timeout-minutes: 10
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install chromium
+        working-directory: ${{ env.E2E_DIR }}
+      - id: browser-packages
+        name: "infra: browser system packages"   # apt; not cached, and quick on a hosted runner
+        timeout-minutes: 5
+        run: npx playwright install-deps chromium
         working-directory: ${{ env.E2E_DIR }}
       - id: app
         # Not infra: it migrates and seeds too, so its failure is the code's.
@@ -213,7 +247,7 @@ __SETUP_BUN__      - name: Build the app into out/backend and out/frontend
         env: { PLAYWRIGHT_JUNIT_OUTPUT_FILE: "${{ github.workspace }}/reports/e2e-full/new-${{ matrix.shard }}.xml" }
       - if: ${{ !cancelled() }}
         run: node ci/time-budget.mjs reports/e2e-full/new-${{ matrix.shard }}.xml
-      - if: ${{ failure() && (steps.browsers.outcome == 'failure' || steps.app.outcome == 'failure') }}
+      - if: ${{ failure() && (steps.browsers.outcome == 'failure' || steps.browser-packages.outcome == 'failure' || steps.app.outcome == 'failure') }}
         run: |
           echo "::error title=infrastructure::the environment did not start; this is not a test result: run it again"
           echo "**Infrastructure failure:** the environment did not start; not a test result." >> "$GITHUB_STEP_SUMMARY"
@@ -297,9 +331,27 @@ __SETUP_BUN__      - name: Build the app into out/backend and out/frontend
         env: { E2E_ENV: "${{ secrets.E2E_ENV }}" }
       - run: npm ci
         working-directory: ${{ env.E2E_DIR }}
-      - name: "infra: browsers"
+      # The browser download is cached by Playwright version: uncached, it took from 20 seconds to
+      # 8 minutes in the same hour and once hit the limit. A version change misses once.
+      - id: pw
+        name: "infra: Playwright version"
+        run: echo "version=$(npx playwright --version | tr -dc '0-9.')" >> "$GITHUB_OUTPUT"
+        working-directory: ${{ env.E2E_DIR }}
+      - id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.pw.outputs.version }}-chromium
+      - id: browsers
+        name: "infra: browsers"
+        if: ${{ steps.pw-cache.outputs.cache-hit != 'true' }}
         timeout-minutes: 10
-        run: npx playwright install --with-deps chromium
+        run: npx playwright install chromium
+        working-directory: ${{ env.E2E_DIR }}
+      - id: browser-packages
+        name: "infra: browser system packages"   # apt; not cached, and quick on a hosted runner
+        timeout-minutes: 5
+        run: npx playwright install-deps chromium
         working-directory: ${{ env.E2E_DIR }}
       # Legacy system up and seeded: a local composite action if the repo has one, else the hook script.
       - if: ${{ hashFiles('.github/actions/legacy-up/action.yml') != '' }}
