@@ -52,23 +52,156 @@ def test_missing_and_skipped(tmp_path):
     assert rows["S-02"]["class"] == "regression" and rows["S-02"]["statuses"]["new"] is None
 
 
+APPROVAL = "https://github.com/o/app/pull/5#pullrequestreview-50"
+
+
+def full(title):
+    """The full title of a test of junit(): what an exception names."""
+    return f"specs/a.spec.ts :: {title}"
+
+
 def test_exceptions_approve_and_go_stale(tmp_path):
-    exs = [{"match": "S-02", "kind": "approved-change", "reason": "business changed it", "ref": "Q-07"},
-           {"match": "S-03", "kind": "legacy-bug", "reason": "legacy fails to list followers", "ref": "B-02"},
-           {"match": "S-04", "kind": "legacy-bug", "reason": "x", "ref": "B-09"},
-           {"match": "S-01", "kind": "legacy-bug", "reason": "fixed long ago", "ref": "B-01"}]
+    exs = [{"test": full(REG), "kind": "approved-change", "reason": "business changed it", "difference": "Q-07"},
+           {"test": full(DIV), "kind": "legacy-bug", "reason": "legacy fails to list followers", "difference": "B-02"},
+           {"test": full(BROKEN), "kind": "legacy-bug", "reason": "x", "difference": "B-09"},
+           {"test": full(SAME), "kind": "legacy-bug", "reason": "fixed long ago", "difference": "B-01"}]
     rep = pa.compare(results(tmp=tmp_path), "legacy", exs)
     assert rep["unapproved"] == []
-    assert [e["match"] for e in rep["stale_exceptions"]] == ["S-01"]    # S-01 is at parity
+    assert [e["test"] for e in rep["stale_exceptions"]] == [full(SAME)]    # S-01 is at parity
     md = pa.summary_md(rep)
     assert "Parity: passed" in md and "Stale exceptions" in md and "approved-change (Q-07)" in md
 
 
+def test_an_exception_excuses_one_test_named_by_its_full_title_never_a_story_or_a_fragment(tmp_path):
+    for name in ("S-02", REG, "Post article", f"a.spec.ts :: {REG}"):
+        ex = {"test": name, "kind": "approved-change", "reason": "r", "difference": "Q-07"}
+        rep = pa.compare(results(tmp=tmp_path), "legacy", [ex])
+        assert len(rep["unapproved"]) == 3 and rep["stale_exceptions"] == [ex], name
+    # a second test of the same story is not excused by the first one's entry
+    other = "[S-02] Post article › lists it on the home page"
+    rep = pa.compare(results({**LEGACY, other: "passed"}, {**NEW, other: "failed"}, tmp_path), "legacy",
+                     [{"test": full(REG), "kind": "approved-change", "reason": "r", "difference": "Q-07"}])
+    assert [r["test"] for r in rep["unapproved"] if r["class"] == "regression"] == [full(other)]
+
+
 def test_exception_validation(tmp_path):
     p = tmp_path / "ex.yaml"
-    p.write_text("exceptions:\n  - match: S-02\n    kind: because\n")
+    p.write_text("exceptions:\n  - test: S-02\n    kind: because\n")
     errs = "\n".join(pa.load_exceptions(str(p))[1])
-    assert "kind must be one of" in errs and "missing reason" in errs and "missing ref" in errs
+    assert "kind must be one of" in errs and "missing reason" in errs and "missing difference" in errs
+    assert "missing test (the full title" in errs and "missing approval" in errs
+    entry = (f'  - test: "{full(REG)}"\n    kind: approved-change\n    difference: Q-07\n    reason: r\n'
+             f"    approval: {APPROVAL}\n")
+    p.write_text("exceptions:\n" + entry)
+    assert pa.load_exceptions(str(p))[1] == []
+    p.write_text("exceptions:\n" + entry + entry)
+    assert pa.load_exceptions(str(p))[1] == [f"exception #2 ({full(REG)}): a second entry for the same test"]
+    for approval in ("approved", "https://github.com/o/app/pull/5", "https://example.com/o/app/pull/5#pullrequestreview-50"):
+        p.write_text("exceptions:\n" + entry.replace(APPROVAL, approval))
+        assert "missing approval" in "\n".join(pa.load_exceptions(str(p))[1]), approval
+
+
+# --- specs waiting in e2e/pending/: a test only the baseline ran, under pending/, passes the comparison only when the
+# reviewer-approved allow-list names it. Each case writes a pair of JUnit reports and runs the comparison on them.
+
+PENDING = "[S-09.01.01] A story › waits for its feature"
+LIVE = "[S-09.01.02] Another story › runs on both"
+
+
+def junit_files(cases):
+    """cases: (spec file, title, failed) -> JUnit XML."""
+    tcs = "".join(f'<testcase classname="{f}" name="{t}">' + ("<failure message='x'/>" if failed else "") + "</testcase>"
+                  for f, t, failed in cases)
+    return f'<testsuites><testsuite name="s">{tcs}</testsuite></testsuites>'
+
+
+def compare_pending(tmp, allow_list, legacy_fails=False, exceptions="exceptions: []\n", no_pending=False):
+    tmp.mkdir(parents=True, exist_ok=True)
+    pending = [] if no_pending else [("pending/F-09.01-x.spec.ts", PENDING, legacy_fails)]
+    (tmp / "legacy.xml").write_text(junit_files([("specs/F-09.01-x.spec.ts", LIVE, False), *pending]))
+    (tmp / "new.xml").write_text(junit_files([("specs/F-09.01-x.spec.ts", LIVE, False)]))
+    (tmp / "exceptions.yaml").write_text(exceptions)
+    allowed = tmp / "pending-allowed.yaml"
+    if allow_list is not None:
+        allowed.write_text(allow_list)
+    r = subprocess.run([sys.executable, str(TOOL), "compare", "--result", f"legacy={tmp}/legacy.xml", "--result",
+                        f"new={tmp}/new.xml", "--baseline", "legacy", "--exceptions", f"{tmp}/exceptions.yaml",
+                        "--pending-allowed", str(allowed)], capture_output=True, text=True, cwd=tmp)
+    return r.returncode, r.stdout + r.stderr
+
+
+def allow(test, extra=f"    reason: waits for the owner's decision\n    approval: {APPROVAL}\n"):
+    return f'pending:\n  - test: "{test}"\n{extra}'
+
+
+def test_a_pending_test_fails_when_there_is_no_allow_list(tmp_path):
+    status, out = compare_pending(tmp_path, None)
+    assert status == 1 and "**pending**" in out and "Traceback" not in out
+
+
+def test_no_allow_list_file_passes_when_no_test_is_pending(tmp_path):
+    status, out = compare_pending(tmp_path, None, no_pending=True)
+    assert status == 0 and "1 parity · 0 pending" in out
+
+
+def test_a_pending_test_the_allow_list_does_not_name_fails(tmp_path):
+    assert compare_pending(tmp_path / "a", "pending: []\n")[0] == 1
+    assert compare_pending(tmp_path / "b", allow("pending/F-09.01-x.spec.ts :: [S-09.01.01] A story › another test"))[0] == 1
+
+
+def test_a_pending_test_the_allow_list_names_by_its_full_title_passes_and_is_not_counted_as_preserved(tmp_path):
+    status, out = compare_pending(tmp_path, allow(f"pending/F-09.01-x.spec.ts :: {PENDING}"))
+    assert status == 0 and "1 pending" in out and "pending, allowed: waits for the owner's decision" in out
+    key = f"pending/F-09.01-x.spec.ts :: {PENDING}"
+    stories = [{"id": "S-09.01.01", "title": "A story"}, {"id": "S-09.01.02", "title": "Another story"}]
+    rep = pa.compare({"legacy": {f"specs/F-09.01-x.spec.ts :: {LIVE}": "passed", key: "passed"},
+                      "new": {f"specs/F-09.01-x.spec.ts :: {LIVE}": "passed"}}, "legacy", [], stories,
+                     [{"test": key, "reason": "r", "approval": APPROVAL}])
+    assert rep["unapproved"] == [] and rep["stale_pending_allowed"] == []
+    assert rep["coverage"] == {"stories": 2, "tested": 1, "preserved": 1, "untested": ["S-09.01.01 A story"]}
+
+
+def test_a_pending_test_that_fails_on_the_baseline_still_fails_even_when_allowed(tmp_path):
+    assert compare_pending(tmp_path, allow(f"pending/F-09.01-x.spec.ts :: {PENDING}"), legacy_fails=True)[0] == 1
+
+
+def test_an_allow_list_entry_without_a_reason_or_a_review_url_or_naming_a_test_outside_pending_fails(tmp_path):
+    status, out = compare_pending(tmp_path / "a", allow(f"pending/F-09.01-x.spec.ts :: {PENDING}", f"    approval: {APPROVAL}\n"))
+    assert status == 1 and "pending allow-list #1" in out and "missing reason" in out
+    assert compare_pending(tmp_path / "b", allow(f"pending/F-09.01-x.spec.ts :: {PENDING}", "    reason: r\n    approval: pending\n"))[0] == 1
+    status, out = compare_pending(tmp_path / "c", allow(f"specs/F-09.01-x.spec.ts :: {LIVE}"))
+    assert status == 1 and "pending allow-list #1" in out
+
+
+def test_an_exception_does_not_excuse_a_pending_test_only_the_allow_list_can(tmp_path):
+    exceptions = (f'exceptions:\n  - test: "pending/F-09.01-x.spec.ts :: {PENDING}"\n    kind: legacy-only\n'
+                  f"    difference: D-01\n    reason: legacy only\n    approval: {APPROVAL}\n")
+    status, out = compare_pending(tmp_path, "pending: []\n", exceptions=exceptions)
+    assert status == 1 and "**pending**" in out and "Stale exceptions" in out
+
+
+def test_an_allow_list_entry_no_pending_test_matches_is_reported_as_stale(tmp_path):
+    status, out = compare_pending(tmp_path, allow(f"pending/F-09.01-x.spec.ts :: {PENDING}"), no_pending=True)
+    assert status == 0 and "Stale pending allow-list entries" in out
+
+
+def test_run_passes_the_allow_list_to_the_comparison_when_the_file_exists(tmp_path, monkeypatch):
+    (tmp_path / "e2e").mkdir()
+    (tmp_path / "e2e/targets.json").write_text(json.dumps({"targets": {"legacy": {}, "new": {}}}))
+    (tmp_path / "e2e/pending-allowed.yaml").write_text(allow(f"pending/F-09.01-x.spec.ts :: {PENDING}"))
+    out = tmp_path / "reports/parity"
+    out.mkdir(parents=True)
+
+    def fake_playwright(cmd, env=None, **kw):
+        t = cmd[cmd.index("--project") + 1]
+        pending = [("pending/F-09.01-x.spec.ts", PENDING, False)] if t == "legacy" else []
+        Path(env["PLAYWRIGHT_JUNIT_OUTPUT_FILE"]).write_text(junit_files([("specs/F-09.01-x.spec.ts", LIVE, False), *pending]))
+        return subprocess.CompletedProcess(cmd, 0)
+    monkeypatch.setattr(pa.subprocess, "run", fake_playwright)
+    monkeypatch.chdir(tmp_path)
+    assert pa.main(["run"]) == 0                                        # the allow-list was read: the pending test is allowed
+    (tmp_path / "e2e/pending-allowed.yaml").unlink()
+    assert pa.main(["run"]) == 1
 
 
 def test_project_prefix_and_retries(tmp_path):
@@ -108,7 +241,7 @@ def test_init_copies_templates_without_overwriting(tmp_path):
     assert r.returncode == 0
     assert (tmp_path / "e2e/targets.json").read_text() == "{}"
     for f in ("playwright.config.ts", "e2e/fixtures.ts", "e2e/drivers/driver.ts", "e2e/drivers/index.ts",
-              "e2e/parity-exceptions.yaml"):
+              "e2e/parity-exceptions.yaml", "e2e/pending-allowed.yaml"):
         assert (tmp_path / f).is_file(), f
 
     config = (tmp_path / "playwright.config.ts").read_text()

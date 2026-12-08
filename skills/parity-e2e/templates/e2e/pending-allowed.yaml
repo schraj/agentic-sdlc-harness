@@ -1,0 +1,10 @@
+# The tests allowed to wait in e2e/pending/, read by the comparison (parity.py compare --pending-allowed). A test under
+# pending/ that only the baseline ran fails the comparison unless it is named here, so a spec moved into pending/ does
+# not drop out of the comparison unnoticed.
+# One entry per test, named by its full title as the JUnit report gives it: "pending/<spec file> :: <describe> › <test>".
+#   test:     the full title
+#   reason:   why it waits, and for what (the item or decision)
+#   approval: the URL of the reviewer's approving pull-request review in this repository. CI checks that the review
+#             exists, is APPROVED, is by a login in REVIEWER_LOGINS, is on a pull request that adds the entry, and that
+#             the reviewed commit carries the entry with the same test and reason (ci/check-exception-approvals.py).
+pending: []

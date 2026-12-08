@@ -101,7 +101,8 @@ def test_install_alone_names_the_missing_skills(tmp_path):
 
 NODE_ARGS = ["--backend", "node", "--backend-dir", "apps/api", "--frontend-dir", "apps/web", "--frontend-dist", "apps/web/dist"]
 CI_SCRIPTS = ("e2e-plan.mjs", "select-pr-specs.mjs", "run-history.mjs", "red-main-issue.mjs", "red-main-report.mjs",
-              "time-budget.mjs", "find-culprit.sh")
+              "time-budget.mjs", "find-culprit.sh",
+              "design-change-check.mjs", "check-exception-approvals.py", "merge-check.mjs")
 
 
 def test_install_copies_the_pipeline_scripts_keeps_edited_ones_and_force_replaces_them(tmp_path):
@@ -137,6 +138,16 @@ def test_both_variants_carry_the_two_modes_the_alarm_and_the_one_e2e_check(tmp_p
             assert f"  {j}:\n    needs: [e2e-plan]\n" in wf, (variant, j)
         # runs on main are never cancelled or queued behind each other
         assert "cancel-in-progress: ${{ github.event_name == 'pull_request' }}" in wf and "github.run_id" in wf
+        # the merge gates: the design-change check on every pull request, and in the parity job the reviewer's approval
+        # of every exception and pending allowance before the comparison that reads them
+        assert "  design-changes:\n    if: ${{ github.event_name == 'pull_request' }}\n" in wf, variant
+        assert 'node ci/design-change-check.mjs --base "$BASE" --head "$HEAD"' in wf, variant
+        assert "REQUIRE_CLASSES: ${{ vars.DESIGN_CLASSES_REQUIRED }}" in wf, variant
+        assert wf.count("REVIEWER_LOGINS: ${{ vars.REVIEWER_LOGINS }}") == 2, variant
+        parity = wf[wf.index("\n  parity:\n"):wf.index("\n  design-changes:\n")]
+        approvals = parity.index('ci/check-exception-approvals.py "$E2E_DIR/e2e/parity-exceptions.yaml" "$E2E_DIR/e2e/pending-allowed.yaml"')
+        assert approvals < parity.index("parity.py"), variant
+        assert "--exceptions e2e/parity-exceptions.yaml --pending-allowed e2e/pending-allowed.yaml" in parity, variant
         # starting the application has a time limit but is not infrastructure: it migrates and seeds
         assert wf.count('name: "start the app"\n        timeout-minutes: 10') == 2, variant
         assert 'infra: start the app' not in wf, variant
@@ -150,3 +161,5 @@ def test_check_flags_a_pipeline_script_the_workflow_runs_that_is_missing(tmp_pat
     run(tmp_path, "install", *ARGS)
     (tmp_path / "ci/select-pr-specs.mjs").unlink()
     assert "ci.yml runs ci/select-pr-specs.mjs, which does not exist" in run(tmp_path, "check").stdout
+    (tmp_path / "ci/check-exception-approvals.py").unlink()
+    assert "ci.yml runs ci/check-exception-approvals.py, which does not exist" in run(tmp_path, "check").stdout

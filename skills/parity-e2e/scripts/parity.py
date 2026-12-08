@@ -13,12 +13,15 @@
                                                  with JUnit to <out>/<t>.xml; then compare (one target:
                                                  report its counts, exit 1 unless every test passed)
   parity.py compare --result NAME=JUNIT ... [--baseline NAME] [--exceptions e2e/parity-exceptions.yaml]
+                    [--pending-allowed e2e/pending-allowed.yaml]
                     [--requirements requirements.json] [--summary FILE] [--json FILE]
 
 compare classifies every test (baseline vs each other target) as parity, regression (baseline passes, the
 other fails or lacks it), divergence (baseline fails, the other passes), broken (both fail) or not run
-(skipped or missing on the baseline). It exits 1 when any non-parity result is not approved in the
-exceptions file. With --requirements it also lists in-scope stories that no test covers. Test titles
+(skipped or missing on the baseline). A test under pending/ that only the baseline ran is "pending"; it
+passes only when the pending allow-list names it (a spec moved to pending/ does not drop out of the comparison
+unnoticed). It exits 1 when any non-parity result is not approved in the exceptions file or, for pending, in the
+allow-list. With --requirements it also lists in-scope stories that no test covers. Test titles
 carry story ids in brackets, e.g. "[S-02.01.03] Customer cancels an order › hides it from the open list".
 """
 from __future__ import annotations
@@ -39,6 +42,7 @@ import yaml
 TEMPLATES = Path(__file__).resolve().parents[1] / "templates"
 STORY_ID = re.compile(r"\[([A-Za-z]+-[\w.-]+)\]")
 KINDS = ("legacy-bug", "approved-change", "legacy-only", "new-only")
+APPROVAL = re.compile(r"^https://github\.com/[\w.-]+/[\w.-]+/pull/\d+#pullrequestreview-\d+$")
 FAILING = ("regression", "divergence", "broken", "not run")
 SETUP_ERROR = re.compile(r"\bError: setup:")
 
@@ -81,9 +85,10 @@ def stories_in(key: str) -> list[str]:
 
 
 def match_exception(exceptions: list[dict], key: str) -> dict | None:
+    """An exception names exactly one test by its full title (`<spec file> :: <title path>`), never a story id or a
+    fragment, so one entry can excuse one test only."""
     for ex in exceptions:
-        m = str(ex.get("match") or "")
-        if m and (m in stories_in(key) or m in key):
+        if str(ex.get("test") or "") == key:
             return ex
     return None
 
@@ -93,41 +98,74 @@ def load_exceptions(path: str | None) -> tuple[list[dict], list[str]]:
         return [], []
     doc = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
     exs, errs = doc.get("exceptions") or [], []
+    seen = set()
     for i, ex in enumerate(exs):
-        where = f"exception #{i + 1} ({ex.get('match')})"
-        if not ex.get("match"):
-            errs.append(f"{where}: missing match")
+        where = f"exception #{i + 1} ({ex.get('test')})"
+        if not ex.get("test") or " :: " not in str(ex.get("test")):
+            errs.append(f"{where}: missing test (the full title, '<spec file> :: <title path>')")
+        elif ex["test"] in seen:
+            errs.append(f"{where}: a second entry for the same test")
+        seen.add(ex.get("test"))
         if ex.get("kind") not in KINDS:
             errs.append(f"{where}: kind must be one of {', '.join(KINDS)}")
-        for k in ("reason", "ref"):
+        for k in ("reason", "difference"):
             if not str(ex.get(k) or "").strip():
                 errs.append(f"{where}: missing {k}")
+        if not APPROVAL.match(str(ex.get("approval") or "")):
+            errs.append(f"{where}: missing approval (the URL of the reviewer's approving pull-request review)")
     return exs, errs
 
 
+def load_pending_allowed(path: str | None) -> tuple[list[dict], list[str]]:
+    """The pending allow-list: `pending: [{test, reason, approval}]`. A missing file allows nothing."""
+    if not path or not Path(path).is_file():
+        return [], []
+    doc = yaml.safe_load(Path(path).read_text(encoding="utf-8")) or {}
+    entries, errs, seen = doc.get("pending") or [], [], set()
+    for i, en in enumerate(entries):
+        where = f"pending allow-list #{i + 1} ({en.get('test')})"
+        if not str(en.get("test") or "").startswith("pending/") or " :: " not in str(en.get("test")):
+            errs.append(f"{where}: missing test (the full title, 'pending/<spec file> :: <title path>')")
+        elif en["test"] in seen:
+            errs.append(f"{where}: a second entry for the same test")
+        seen.add(en.get("test"))
+        if not str(en.get("reason") or "").strip():
+            errs.append(f"{where}: missing reason")
+        if not APPROVAL.match(str(en.get("approval") or "")):
+            errs.append(f"{where}: missing approval (the URL of the reviewer's approving pull-request review)")
+    return entries, errs
+
+
 def compare(results: dict[str, dict[str, str]], baseline: str, exceptions: list[dict],
-            stories: list[dict] | None = None) -> dict:
+            stories: list[dict] | None = None, pending_allowed: list[dict] | None = None) -> dict:
     others = [t for t in results if t != baseline]
     keys = sorted(set().union(*[set(r) for r in results.values()]))
-    rows, used = [], set()
+    rows, used, used_allowed = [], set(), set()
     for key in keys:
         statuses = {t: results[t].get(key) for t in results}
         classes = {t: classify(statuses[baseline], statuses[t]) for t in others}
         worst = next((c for c in FAILING if c in classes.values()), "parity")
-        # a spec in e2e/pending/ is proven on the baseline before the new system builds its story. It passes
-        # the compare while the baseline passes it (class "pending"); a baseline failure still fails the run.
+        # a spec in e2e/pending/ is proven on the baseline before the new system builds its story (class
+        # "pending" while the baseline passes it; a baseline failure fails the run). It passes the compare only
+        # when the allow-list names it: the reviewer approves each test that waits there.
+        allowed = None
         if key.startswith("pending/") and all(statuses[t] is None for t in others):
             worst = "pending" if statuses[baseline] == "passed" else "broken"
-        ex = match_exception(exceptions, key) if worst != "parity" else None
+            if worst == "pending":
+                allowed = next((en for en in pending_allowed or [] if str(en.get("test") or "") == key), None)
+                if allowed:
+                    used_allowed.add(id(allowed))
+        ex = match_exception(exceptions, key) if worst not in ("parity", "pending") else None
         if ex:
             used.add(id(ex))
         rows.append({"test": key, "stories": stories_in(key), "statuses": statuses, "class": worst,
-                     "approved": ex})
+                     "approved": ex, "allowed": allowed})
     stale = [ex for ex in exceptions if id(ex) not in used]
     report = {"baseline": baseline, "targets": list(results), "rows": rows,
               "counts": {c: sum(r["class"] == c for r in rows) for c in ("parity", "pending") + FAILING},
-              "unapproved": [r for r in rows if r["class"] not in ("parity", "pending") and not r["approved"]],
-              "stale_exceptions": stale}
+              "unapproved": [r for r in rows if r["class"] != "parity" and not r["approved"] and not r["allowed"]],
+              "stale_exceptions": stale,
+              "stale_pending_allowed": [en for en in pending_allowed or [] if id(en) not in used_allowed]}
     if stories is not None:
         tested = {s for r in rows for s in r["stories"]}
         ok = {s for r in rows if r["class"] == "parity" or r["approved"] for s in r["stories"]}
@@ -162,13 +200,17 @@ def summary_md(rep: dict) -> str:
         lines += ["| Test | " + " | ".join(rep["targets"]) + " | Class | Approved |",
                   "|---|" + "---|" * len(rep["targets"]) + "---|---|"]
         for r in diff:
-            ex = r["approved"]
+            ex, al = r["approved"], r.get("allowed")
+            why = (f"{ex['kind']} ({ex['difference']}): {ex['reason']}" if ex
+                   else f"pending, allowed: {al['reason']}" if al else "no")
             lines.append(f"| {r['test'].replace('|', '/')} | " + " | ".join(r["statuses"][t] or "missing" for t in rep["targets"])
-                         + f" | {'' if ex else '**'}{r['class']}{'' if ex else '**'} | "
-                         + (f"{ex['kind']} ({ex['ref']}): {ex['reason']}" if ex else "no") + " |")
+                         + f" | {'' if ex or al else '**'}{r['class']}{'' if ex or al else '**'} | " + why + " |")
     if rep["stale_exceptions"]:
         lines += ["", "**Stale exceptions** (no difference matches them any more; remove them):", ""]
-        lines += [f"- `{ex.get('match')}` {ex.get('kind')} ({ex.get('ref')})" for ex in rep["stale_exceptions"]]
+        lines += [f"- `{ex.get('test')}` {ex.get('kind')} ({ex.get('difference')})" for ex in rep["stale_exceptions"]]
+    if rep.get("stale_pending_allowed"):
+        lines += ["", "**Stale pending allow-list entries** (no pending test matches them any more; remove them):", ""]
+        lines += [f"- `{en.get('test')}`" for en in rep["stale_pending_allowed"]]
     cov = rep.get("coverage")
     if cov:
         lines += ["", f"**Stories:** {cov['stories']} in scope · {cov['tested']} tested · {cov['preserved']} preserved "
@@ -196,12 +238,14 @@ def cmd_compare(a) -> int:
     if baseline not in results:
         raise SystemExit(f"baseline {baseline} has no --result")
     exceptions, errs = load_exceptions(a.exceptions)
+    pending_allowed, perrs = load_pending_allowed(a.pending_allowed)
+    errs += perrs
     if errs:
         print("\n".join(f"error: {e}" for e in errs))
         return 1
     split = lambda v: [x.strip() for x in (v or "").split(",") if x.strip()] or None  # noqa: E731
     stories = in_scope_stories(a.requirements, split(a.epics), split(a.exclude)) if a.requirements else None
-    rep = compare(results, baseline, exceptions, stories)
+    rep = compare(results, baseline, exceptions, stories, pending_allowed)
     md = summary_md(rep)
     if a.summary:
         with open(a.summary, "a", encoding="utf-8") as f:
@@ -275,6 +319,8 @@ def cmd_run(a) -> int:
             *split_args(a.compare_args or "")]
     if Path("e2e/parity-exceptions.yaml").is_file() and "--exceptions" not in args:
         args += ["--exceptions", "e2e/parity-exceptions.yaml"]
+    if Path("e2e/pending-allowed.yaml").is_file() and "--pending-allowed" not in args:
+        args += ["--pending-allowed", "e2e/pending-allowed.yaml"]
     return main(args)
 
 
@@ -294,6 +340,8 @@ def main(argv=None) -> int:
     p.add_argument("--result", action="append", default=[], metavar="NAME=JUNIT")
     p.add_argument("--baseline")
     p.add_argument("--exceptions", default="e2e/parity-exceptions.yaml")
+    p.add_argument("--pending-allowed", default="e2e/pending-allowed.yaml",
+                   help="the reviewer-approved list of tests that may wait in e2e/pending/ (missing: none may)")
     p.add_argument("--requirements")
     p.add_argument("--epics", help="comma-separated epic ids being built; only their stories count as in scope")
     p.add_argument("--exclude", help="comma-separated feature or story ids recorded as not built")

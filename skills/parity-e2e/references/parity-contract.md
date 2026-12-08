@@ -12,7 +12,8 @@ e2e/
     settle.ts               the one wait after an action: for the page, not the clock
   specs/**/*.spec.ts        target-neutral specs, one describe per story
   pending/**/*.spec.ts      proven on the baseline, story not built on the new system yet
-  parity-exceptions.yaml    approved differences
+  parity-exceptions.yaml    approved differences, one test per entry, each with the reviewer's approval
+  pending-allowed.yaml      the tests allowed to wait in pending/, each with the reviewer's approval
 playwright.config.ts        one Playwright project per target
 ```
 
@@ -72,14 +73,28 @@ Every class except parity fails the run unless an exception approves it.
 
 ```yaml
 exceptions:
-  - match: S-03.02.01                 # story id, or text in the test title
+  - test: "orders/cancel.spec.ts :: [S-03.02.01] Customer cancels an order › a cancelled order cannot be shipped"
     kind: legacy-bug                  # legacy-bug | approved-change | legacy-only | new-only
+    difference: B-04                  # where it is recorded: a difference id, a requirements bug, a decision link
     reason: Legacy lets a cancelled order be shipped; the new app refuses (B-04).
-    ref: B-04                         # requirements bug, question, or decision link
+    approval: https://github.com/OWNER/REPO/pull/57#pullrequestreview-123456
 ```
 
+- **One entry names one test by its full title** (`<spec file> :: <title path>`, as the JUnit report gives it). A story id or a fragment of a title is not accepted: an entry excuses one test only, and a second entry for the same test is refused.
 - `legacy-bug`: the new system fixes a confirmed defect (a requirements bug id).
 - `approved-change`: the business decided to change the behavior (a question id or decision link).
 - `legacy-only` / `new-only`: the behavior exists on one target by design.
+- `approval` is the URL of the reviewer's approving pull-request review: an entry is approved by the reviewer, not by its author. CI checks the review (`ci/check-exception-approvals.py`, shipped by the `ci-pipeline` skill).
 
-Each exception needs a `reason` and a `ref`. Exceptions that no longer match a difference are reported as stale, so they get removed when the behavior converges.
+Each exception also needs a `reason` and a `difference`. Exceptions that no longer match a difference are reported as stale, so they get removed when the behavior converges.
+
+## `pending-allowed.yaml`
+
+```yaml
+pending:
+  - test: "pending/orders/refund.spec.ts :: [S-03.04.01] Customer asks for a refund › shows the refund as requested"
+    reason: Waits for the refunds work item.
+    approval: https://github.com/OWNER/REPO/pull/58#pullrequestreview-123457
+```
+
+A test under `pending/` that only the baseline ran has the class **pending**. It passes the comparison only when this list names it by its full title, with a `reason` and the reviewer's `approval` (checked in CI like an exception's). A missing file allows nothing; an exception never excuses a pending test; a pending test that fails on the baseline is **broken** whatever the list says. Entries no pending test matches any more are reported as stale.

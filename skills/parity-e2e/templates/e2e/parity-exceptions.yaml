@@ -1,4 +1,11 @@
-# Approved differences between the baseline and other targets (see the parity-e2e skill).
-# Each needs: match (story id or test title text), kind (legacy-bug | approved-change | legacy-only | new-only),
-# reason, and ref (requirements bug/question id or decision link).
+# Approved differences between the baseline and other targets, read by the comparison (parity.py compare).
+# One entry per test, named by its full title as the JUnit report gives it: "<spec file> :: <describe> › <test>".
+#   test:       the full title (never a story id or a fragment: one entry excuses one test)
+#   kind:       legacy-bug | approved-change | legacy-only | new-only
+#   difference: where the difference is recorded (its id in the list of differences, a requirements bug, a decision)
+#   reason:     why the two targets differ
+#   approval:   the URL of the reviewer's approving pull-request review in this repository. CI checks that the review
+#               exists, is APPROVED, is by a login in REVIEWER_LOGINS, is on a pull request that adds the entry, and
+#               that the reviewed commit carries the entry with the same test, kind, difference and reason
+#               (ci/check-exception-approvals.py).
 exceptions: []

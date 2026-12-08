@@ -1,6 +1,6 @@
 ---
 name: ci-pipeline
-description: Install and wire the CI/CD pipeline (GitHub Actions) into a .NET + JavaScript-frontend application repository - build, unit tests, a sharded E2E suite that is fast from the first commit, an optional two-tier mode with a red-main alarm, the evidence gate on PRs, the parity job against the legacy system, and a gated deploy - with the process tools vendored and pinned. Use when a new application repository is created, or to upgrade the vendored tools.
+description: Install and wire the CI/CD pipeline (GitHub Actions) into a .NET + JavaScript-frontend application repository - build, unit tests, a sharded E2E suite that is fast from the first commit, an optional two-tier mode with a red-main alarm, the evidence gate on PRs, the parity job against the legacy system, the merge gates (design-change check, reviewer approval of exceptions and pending specs, merge check), and a gated deploy - with the process tools vendored and pinned. Use when a new application repository is created, or to upgrade the vendored tools.
 argument-hint: "install | check | upgrade"
 allowed-tools: Bash(python3 ${CLAUDE_SKILL_DIR}/scripts/ci_setup.py *)
 ---
@@ -19,7 +19,8 @@ One workflow, `.github/workflows/ci.yml`:
 | e2e | PRs | the one E2E check to require: the planned E2E jobs passed; tiers on: main is not red |
 | main-red | tiers on, main | opens, updates or closes the `BROKEN: main is red` item |
 | evidence-gate | PRs | the `contract` skill's gate over every JUnit report from this run |
-| parity-legacy, parity | schedule, manual, label `parity`/`parity-full`, a PR that changes the suite | legacy up (`ci/legacy-up.sh` or the composite action), the legacy suite in shards; `parity` compares it with `e2e-full`'s reports |
+| parity-legacy, parity | schedule, manual, label `parity`/`parity-full`, a PR that changes the suite | legacy up (`ci/legacy-up.sh` or the composite action), the legacy suite in shards; `parity` first checks the reviewer's approval of every exception and pending allowance (`ci/check-exception-approvals.py`), then compares the legacy reports with `e2e-full`'s |
+| design-changes | PRs | `ci/design-change-check.mjs`: every commit that changes the design is logged (see "Merge gates") |
 | deploy | push to main, `DEPLOY_ENABLED` = true | `ci/deploy.sh` behind the `production` environment's reviewers |
 
 The gate and parity tools are **vendored** into `.agentic/` with the process version (`.agentic/VERSION`): CI never needs access to the plugin repository, and a run is reproducible from the commit alone. The pipeline scripts are copied into `ci/` and belong to the repository: edit them there.
@@ -57,9 +58,25 @@ One switch: the repository variable `E2E_TIERS`. Exactly `on` is on; anything el
 - **Red main (on):** when the whole suite fails on main, `main-red` opens one item `BROKEN: main is red at <sha>`, or updates the open one: the failing tests, the last green commit from the run history, the commits since with their pull requests, and the `ci/find-culprit.sh` command. It is assigned to the author of the newest merged pull request in that range. The next whole-suite pass on main, at a commit that contains the red one, closes it with a comment naming the run. The job alone may write issues (`issues: write`; `actions: read`, `pull-requests: read`, `contents: read`).
 - **Merging while red is blocked, not only forbidden:** while an item is open, the `e2e` check fails on every pull request except one labelled `fixes-main`. The check reads the state when it runs: after main is green, push or relabel to run it again.
 
-**Required checks differ by mode, so require one that does not.** Off, the E2E jobs that must pass are `e2e-full (1)` … `(N)`; on, `e2e-smoke` and the red-main check. Branch protection cannot follow a variable, and a skipped matrix job reports once under its bare name (`e2e-full`), never as `e2e-full (1)`: requiring the shards would block every pull request with tiers on. So the `e2e` job checks the right ones for the mode, and branch protection requires `backend`, `frontend`, `e2e`, `evidence-gate` in both. Turning the switch never needs a settings change.
+**Required checks differ by mode, so require one that does not.** Off, the E2E jobs that must pass are `e2e-full (1)` … `(N)`; on, `e2e-smoke` and the red-main check. Branch protection cannot follow a variable, and a skipped matrix job reports once under its bare name (`e2e-full`), never as `e2e-full (1)`: requiring the shards would block every pull request with tiers on. So the `e2e` job checks the right ones for the mode, and branch protection requires `backend`, `frontend`, `e2e`, `evidence-gate`, `design-changes` in both. Turning the switch never needs a settings change.
 
 **When main is red:** stop merging; `ci/find-culprit.sh LAST_GREEN HEAD -- <failing spec files> --grep '<titles>'` in a clone of its own bisects the range running only the failing tests, a fresh database per step; revert the commit it names unless the fix is small and obvious; reopen its work item with the failing test added to its contract. With tiers off there is no item: read the same from the failed run.
+
+## Merge gates
+
+Three gates are shipped in `ci/` and wired into both workflow templates. **Do not write your own:** install these, and change one only through a gate pull request (nothing else in it, the reviewer's approving review on its head). Each reads GitHub through `gh`; `GH_API_FIXTURE=<file.json>` answers from a file instead, which is how their tests run.
+
+| Gate | Where it runs | Enforces |
+|---|---|---|
+| `ci/design-change-check.mjs` | job `design-changes`, every pull request | Every commit that changes `docs/system-design.md` or `docs/decisions/` is named, by its 7-character id, in the heading of an entry of `docs/design-changes.md`, and that entry has a line `- **Sections changed:** …` naming a section (`§10`, `10.2`), a statement (`A12`) or a decision record (`DR-07`). No exemption by commit message. A merge counts unless it only brings in one side's change. With `DESIGN_CLASSES_REQUIRED` = `on`, every entry also needs ``- **Reviewer's class:** `same\|stronger\|weaker` (… PR #<n> review <id>)``, and GitHub must show that review: written by a login in `REVIEWER_LOGINS`, on the pull request that holds every commit the heading names, stating the class as `Design-change entry <n>: <class>`. |
+| `ci/check-exception-approvals.py` | job `parity`, before the comparison | Every entry of `e2e/parity-exceptions.yaml` and of `e2e/pending-allowed.yaml` has an `approval` URL of a pull-request review in this repository that is APPROVED, by a login in `REVIEWER_LOGINS`, on a pull request whose diff adds the entry, at a commit that carries the entry with the same fields (only `approval` may be added afterwards). A missing file has no entries. |
+| `ci/merge-check.mjs <pr>` | by hand, before every merge | The merge rule on the pull request's head: the required checks passed on the newest workflow run; the legacy job passed when the pull request changes the suite; the last scheduled run on main is green (infrastructure failures apart) or the pull request is the `parity-full` fix; no open `BROKEN: main is red` item unless labelled `fixes-main`; a change to a gate, the exceptions file or the pending allow-list has the reviewer's APPROVED review on the head; a gate change changes nothing else (the first pipeline, whose base has no workflow, is exempt). Run it by itself and act on its exit status: 0 may merge, 1 may not, 2 usage. |
+
+- **The comparison needs the allow-list.** `parity.py compare --pending-allowed e2e/pending-allowed.yaml` fails a test under `e2e/pending/` that the list does not name; an exception entry names one test by its full title and carries `approval` (the `parity-e2e` reference).
+- **Repository variables:** `REVIEWER_LOGINS` (comma-separated; the only logins whose review counts; empty means nothing can be approved, and no check falls back to `AGENT_LOGINS`) and `DESIGN_CLASSES_REQUIRED` (set to `on` at the end of the part review; until then classes are not looked up). The workflow passes `GH_TOKEN`; the jobs need `contents: read` and `pull-requests: read`, which the workflow already grants.
+- **Settings of `merge-check.mjs`** (environment; defaults fit the templates): `GITHUB_REPOSITORY` (unset: the repository of the checkout, from `gh repo view`), `REVIEWER_LOGINS` (unset: the repository variable), `REQUIRED_CHECKS` (default `backend,frontend,e2e,evidence-gate,design-changes`), `LEGACY_EVERY_PR` (`on` when the pipeline runs the whole legacy suite on every pull request: then every pull request needs a passing legacy job), `E2E_DIR`, and `GATE_PATHS`, `REVIEWED_LISTS`, `GATE_COMPANIONS` (what counts as a gate: by default `.github/workflows/`, `ci/`, `.agentic/`, `e2e/lint/`; a gate change may carry `test/`, `.agent/`, `package.json`, `package-lock.json`). A pipeline that adds a job every pull request must pass (a lint job, a comparison on every pull request) adds it to `REQUIRED_CHECKS`.
+- **Settings of `design-change-check.mjs`:** `DESIGN_PATHS` and `DESIGN_LOG`, when the design is not at the paths above.
+- The parity job runs only when the whole legacy suite ran, so that is when the approvals are checked; `merge-check.mjs` asks for the reviewer's review of any pull request that changes either list whatever ran.
 
 ## `install`
 
@@ -75,8 +92,8 @@ One switch: the repository variable `E2E_TIERS`. Exactly `on` is on; anything el
    - `deploy.sh`: deploy `out/`; credentials only from the `production` environment's secrets.
 4. **Repository settings** (ask a human; agents don't change protection rules):
    - Secret `E2E_ENV`: `KEY=VALUE` lines for test accounts (e.g. passwords named in `targets.json`). Node variant: secret `CI_DB_PASSWORD`, a throwaway password for the database service container.
-   - Variables: `AGENT_LOGINS` (the accounts the agent acts as, for the gate's sign-off check), `REVIEWER_LOGINS` (where the run has a separate reviewer identity: the only logins whose approving review counts as the reviewer's; a check never falls back from it to `AGENT_LOGINS`), `DESIGN_APPROVERS` (design-gated builds: the logins whose APPROVED review on the design PR signs off a full-tier contract), `E2E_TIERS` (above), optional `PARITY_RUNNER`, `DEPLOY_ENABLED`.
-   - Branch protection on `main`: require `backend`, `frontend`, `e2e` and `evidence-gate`.
+   - Variables: `AGENT_LOGINS` (the accounts the agent acts as, for the gate's sign-off check), `REVIEWER_LOGINS` (the reviewer's identity: the only logins whose approving review counts as the reviewer's; the merge gates accept nothing while it is empty, and a check never falls back from it to `AGENT_LOGINS`), `DESIGN_CLASSES_REQUIRED` (`on` from the end of the part review; see "Merge gates"), `DESIGN_APPROVERS` (design-gated builds: the logins whose APPROVED review on the design PR signs off a full-tier contract), `E2E_TIERS` (above), optional `PARITY_RUNNER`, `DEPLOY_ENABLED`.
+   - Branch protection on `main`: require `backend`, `frontend`, `e2e`, `evidence-gate` and `design-changes`.
    - Labels: `e2e-full`, `parity`, `parity-full`, `fixes-main`.
    - Environment `production` with required reviewers.
 5. `ci_setup.py check`, then push a branch and open a draft PR; it must be green before any feature work. The scaffold's first spec carries ` @smoke` (with tiers on, a smoke tier that selects nothing fails). Add the `parity` label once to prove the parity job. Specs proven on the baseline land in the PR that implements their stories, so the suite stays green on `main`.
@@ -105,4 +122,4 @@ Re-run `install` with the same options (the workflow, hooks and `ci/` scripts ar
 
 - Creating a PR with a label starts two runs; the PR concurrency group cancels the older one. Read the newer run.
 - Keep app-specific commands in the hooks and the workflow's `env` block, so the workflow stays comparable across projects.
-- The scripts' tests are in the harness repository (`tests/test_ci_scripts.py`); the scripts use node's standard library only.
+- The scripts' tests are in the harness repository (`tests/test_ci_scripts.py`); the scripts use node's standard library only, except `check-exception-approvals.py`, which `uv` runs with PyYAML.

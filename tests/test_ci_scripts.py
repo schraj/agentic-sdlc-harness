@@ -494,3 +494,590 @@ def test_find_culprit_refuses_a_dirty_tree_and_stops_when_the_bad_commit_passes(
     git(repo, "checkout", "--", "app.txt")
     r = subprocess.run(["ci/find-culprit.sh", good, "HEAD", "--", "x.spec.ts"], cwd=repo, capture_output=True, text=True, env=env, timeout=60)
     assert r.returncode == 1 and "nothing to search" in r.stderr
+
+
+# --- design-change-check.mjs ----------------------------------------------------------------------------------------
+# A commit that changes the design needs an entry in the design-change log naming the commit and the part it changes.
+# Each case builds a scratch repository and runs the check on it.
+
+GATE_ENV = ("GH_API_FIXTURE", "REQUIRE_CLASSES", "GITHUB_REPOSITORY", "REVIEWER_LOGINS", "AGENT_LOGINS", "DESIGN_PATHS",
+            "DESIGN_LOG", "REQUIRED_CHECKS", "LEGACY_EVERY_PR", "E2E_DIR", "GATE_PATHS", "REVIEWED_LISTS", "GATE_COMPANIONS")
+
+
+def gate_env(**env):
+    """The environment without any gate setting of the machine the tests run on, plus `env`."""
+    return {**{k: v for k, v in os.environ.items() if k not in GATE_ENV}, **env}
+
+
+def design_check(repo: Path, base: str, **env):
+    return subprocess.run(["node", str(CI / "design-change-check.mjs"), "--base", base, "--head", "HEAD"], cwd=repo,
+                          capture_output=True, text=True, env=gate_env(**env))
+
+
+def design_commit(tmp_path, sections_line, message="Change the design", design="docs/system-design.md",
+                  log="docs/design-changes.md", **env):
+    """One design commit after the base, logged with `sections_line` (None: not logged); the check's exit status."""
+    design_commit.n = getattr(design_commit, "n", 0) + 1
+    repo = scratch_repo(tmp_path / f"design-{design_commit.n}")
+    base = commit(repo, {design: "# Design\n"}, "base")
+    sha = commit(repo, {design: "# Design\n\nchanged\n"}, message)[:7]
+    if sections_line is not None:
+        commit(repo, {log: f"# Design changes\n\n## 1. A change (commit `{sha}`)\n\n{sections_line}\n"}, "Log the design change")
+    return design_check(repo, base, **env).returncode
+
+
+def test_design_check_passes_an_entry_that_names_the_commit_and_a_section_statement_or_record(tmp_path):
+    for line in ('- **Sections changed:** 10 ("Test strategy")', "- **Sections changed:** §14",
+                 "- **Sections changed:** statement A12", "- **Sections changed:** DR-07", "- **Sections changed:** 6.1"):
+        assert design_commit(tmp_path, line) == 0, line
+
+
+def test_design_check_fails_a_design_commit_with_no_entry_even_when_its_message_claims_an_exemption(tmp_path):
+    assert design_commit(tmp_path, None) == 1
+    assert design_commit(tmp_path, None, "Status line\n\nNot-a-design-change: only a status line") == 1
+
+
+def test_design_check_fails_an_entry_whose_sections_line_names_no_part(tmp_path):
+    for line in ("- **Sections changed:** a few, maybe 3 lines",      # a bare number is not a section
+                 "- **Sections changed:** none", "- some other line"):
+        assert design_commit(tmp_path, line) == 1, line
+
+
+def test_design_check_reads_the_design_and_its_log_where_the_settings_say(tmp_path):
+    where = {"design": "design/architecture.md", "log": "design/changes.md"}
+    settings = {"DESIGN_PATHS": "design/architecture.md, design/records", "DESIGN_LOG": "design/changes.md"}
+    assert design_commit(tmp_path, None, **where, **settings) == 1
+    assert design_commit(tmp_path, "- **Sections changed:** A1", **where, **settings) == 0
+    assert design_commit(tmp_path, None, **where) == 0            # without the settings that file is not the design
+    # the log is read only where the setting says: an entry in the default file does not count
+    assert design_commit(tmp_path, "- **Sections changed:** A1", design="design/architecture.md", **settings) == 1
+
+
+def test_design_check_does_not_count_a_merge_that_only_brings_in_a_logged_change_and_counts_one_that_edits_the_design(tmp_path):
+    repo = scratch_repo(tmp_path / "app")
+    commit(repo, {"docs/system-design.md": "# Design\n", "docs/decisions/DR-01.md": "# DR-01\n"}, "base")
+    git(repo, "checkout", "-qb", "item")
+    item_sha = commit(repo, {"docs/decisions/DR-01.md": "# DR-01\n\nappendix\n"}, "Appendix")[:7]
+    git(repo, "checkout", "-q", "main")
+    main_sha = commit(repo, {"docs/system-design.md": "# Design\n\nA1 changed\n"}, "A1")[:7]
+    log = f"# Design changes\n\n## 1. A1 (commit `{main_sha}`)\n\n- **Sections changed:** A1\n"
+    main_head = commit(repo, {"docs/design-changes.md": log}, "Log A1")
+    git(repo, "checkout", "-q", "item")
+    git(repo, "merge", "-q", "--no-edit", "main")
+    commit(repo, {"docs/design-changes.md": log + f"\n## 2. Appendix (commit `{item_sha}`)\n\n- **Sections changed:** DR-01\n"},
+           "Log the appendix")
+    assert design_check(repo, main_head).returncode == 0
+    # A merge whose result differs from both parents in a design file is a design change of its own.
+    git(repo, "checkout", "-q", "main")
+    main2 = commit(repo, {"docs/system-design.md": "# Design\n\nA1 changed\n\nA2 on main\n"}, "A2")
+    git(repo, "checkout", "-q", "item")
+    commit(repo, {"docs/system-design.md": "# Design\n\nA1 changed\n\nA2 on item\n"}, "A2 item")
+    assert subprocess.run(["git", "-C", str(repo), "merge", "-q", "--no-edit", "main"], capture_output=True).returncode != 0   # a conflict
+    commit(repo, {"docs/system-design.md": "# Design\n\nA1 changed\n\nA2 resolved\n"}, "Resolve A2 by hand")
+    resolved = design_check(repo, main2)
+    assert resolved.returncode == 1 and "Resolve A2 by hand" in resolved.stderr
+
+
+def test_design_check_counts_a_merge_that_drops_a_logged_design_change_from_the_other_line(tmp_path):
+    repo = scratch_repo(tmp_path / "app")
+    commit(repo, {"docs/system-design.md": "# Design\n\nA7 as approved\n"}, "base")
+    git(repo, "checkout", "-qb", "item")
+    commit(repo, {"code.txt": "code\n"}, "Code only")
+    git(repo, "checkout", "-q", "main")
+    a7 = commit(repo, {"docs/system-design.md": "# Design\n\nA7 changed\n"}, "A7")[:7]
+    main_head = commit(repo, {"docs/design-changes.md": f"# Design changes\n\n## 1. A7 (commit `{a7}`)\n\n- **Sections changed:** A7\n"}, "Log A7")
+    git(repo, "checkout", "-q", "item")
+    git(repo, "merge", "-q", "-s", "ours", "--no-edit", "-m", "Merge main, keeping ours", "main")   # as git merge -s ours does
+    dropped = design_check(repo, main_head)
+    assert dropped.returncode == 1 and "Merge main, keeping ours" in dropped.stderr
+
+
+# With classes required: the class must be the reviewer's, shown in a review on GitHub. GitHub's answers come from a
+# fixture file (GH_API_FIXTURE); each case breaks one rule.
+REVIEWER = "reviewer-bot[bot]"
+AGENT = "runner-bot[bot]"
+
+
+def review_by(login, body):
+    return {"user": {"login": login}, "state": "APPROVED", "body": body}
+
+
+CLASS_FIXTURE = {
+    "repos/o/app/pulls/5/reviews/50": review_by(REVIEWER, "Design-change entry 1 class: `same`."),
+    "repos/o/app/pulls/6/reviews/60": review_by(AGENT, "Design-change entry 1 class: `same`."),
+    "repos/o/app/pulls/7/reviews/70": review_by(REVIEWER, "Design-change entry 1 class: `stronger`."),
+    "repos/other/app/pulls/5/reviews/50": review_by(REVIEWER, "Design-change entry 1 class: `same`."),
+    # on the right pull request, "same" only in prose
+    "repos/o/app/pulls/5/reviews/52": review_by(REVIEWER, "A9 and A10 have the same text on main and on the branch."),
+    # the numbered form, for this entry and for another
+    "repos/o/app/pulls/5/reviews/54": review_by(REVIEWER, "Design-change entry 1: same — nothing protected changes."),
+    "repos/o/app/pulls/5/reviews/53": review_by(REVIEWER, "Design-change entry 2: same — nothing protected changes."),
+    "repos/o/app/pulls/5/reviews/55": review_by(REVIEWER, "Design-change entry 2: same — x.\n\nClass: `same`, as before."),
+    # a review by the reviewer on another pull request, stating the class
+    "repos/o/app/pulls/8/reviews/80": review_by(REVIEWER, "Design-change entry 1 class: `same`."),
+    "repos/o/app/pulls/5/commits?per_page=100": [{"sha": "0000000aaaa"}, {"sha": "abc1234def5678"}],
+    "repos/o/app/pulls/6/commits?per_page=100": [{"sha": "abc1234def5678"}],
+    "repos/o/app/pulls/7/commits?per_page=100": [{"sha": "abc1234def5678"}],
+    "repos/o/app/pulls/8/commits?per_page=100": [{"sha": "fff9999eee"}],
+    # an older review on pull request 9 that gives `stronger` without numbering its classes, for the case below
+    "repos/o/app/pulls/9/reviews/9000000001": review_by(REVIEWER, "- Design-change entry 7 (A stricter limit) class: `stronger`"),
+    "repos/o/app/pulls/9/commits?per_page=100": [{"sha": "d0d0d0daaaa"}, {"sha": "e1e1e1ebbbb"}],
+}
+
+
+def classed(tmp_path, class_line, heading="## 1. A change (commit `abc1234`)", **env):
+    classed.n = getattr(classed, "n", 0) + 1
+    repo = scratch_repo(tmp_path / f"class-{classed.n}")
+    head = commit(repo, {
+        "docs/design-changes.md": f"# Design changes\n\n{heading}\n\n- **Sections changed:** A1\n{class_line}\n"
+                                  "- **Second reviewer's class:** unavailable.\n",
+        "fixture.json": json.dumps(CLASS_FIXTURE)}, "log")
+    settings = {"REQUIRE_CLASSES": "on", "GITHUB_REPOSITORY": "o/app", "REVIEWER_LOGINS": REVIEWER, "AGENT_LOGINS": AGENT,
+                "GH_API_FIXTURE": str(repo / "fixture.json"), **env}
+    r = design_check(repo, head, **settings)
+    return r.returncode, r.stderr
+
+
+def test_classes_pass_a_class_citing_a_review_by_the_reviewer_whose_body_gives_it_also_across_a_wrapped_line(tmp_path):
+    assert classed(tmp_path, "- **Reviewer's class:** `same` (reviewer, PR #5 review 50: nothing protected changes).")[0] == 0
+    assert classed(tmp_path, "- **Reviewer's class:** `same` (reviewer,\n  PR #5 review 50: nothing protected changes).")[0] == 0
+
+
+def test_classes_fail_a_pending_class_or_a_class_line_that_is_missing(tmp_path):
+    assert classed(tmp_path, "- **Reviewer's class:** pending (the reviewer classes it on this PR)")[0] == 1
+    assert classed(tmp_path, "- **Note:** none")[0] == 1
+
+
+def test_classes_fail_a_class_that_cites_no_review(tmp_path):
+    status, err = classed(tmp_path, "- **Reviewer's class:** `same` (written by the author)")
+    assert status == 1 and "the class cites no review" in err
+
+
+def test_classes_fail_a_class_whose_review_is_on_a_pull_request_that_does_not_hold_the_entrys_commit(tmp_path):
+    status, err = classed(tmp_path, "- **Reviewer's class:** `same` (PR #8 review 80)")
+    assert status == 1 and "PR #8 is not the pull request of this change" in err
+
+
+def test_classes_fail_a_heading_that_names_a_commit_outside_the_cited_pull_request_beside_one_of_its_commits(tmp_path):
+    # a new commit (1234567) beside a commit of the reviewed pull request (abc1234): the old review is borrowed
+    status, err = classed(tmp_path, "- **Reviewer's class:** `same` (PR #5 review 50)", "## 1. A new change (commits `1234567`, `abc1234`)")
+    assert status == 1 and "1234567 named in the heading is not one of its commits" in err
+    # a new commit named beside d0d0d0d of pull request 9, citing that pull request's older review: refused
+    status, err = classed(tmp_path, "- **Reviewer's class:** `stronger` (written by the author; PR #9 review 9000000001)",
+                          "## 1. A new weakening (commits `1234567`, `d0d0d0d`)")
+    assert status == 1 and "1234567 named in the heading is not one of its commits" in err
+    assert classed(tmp_path, "- **Reviewer's class:** `stronger` (PR #9 review 9000000001)", "## 1. Limits (commits `d0d0d0d`, `e1e1e1e`)")[0] == 0
+    # every commit named is in the pull request: passes
+    assert classed(tmp_path, "- **Reviewer's class:** `same` (PR #5 review 50)", "## 1. A change (commits `0000000`, `abc1234`)")[0] == 0
+
+
+def test_classes_fail_a_class_whose_entry_heading_names_no_commit(tmp_path):
+    status, err = classed(tmp_path, "- **Reviewer's class:** `same` (PR #5 review 50)", "## 1. A change with no commit")
+    assert status == 1 and "the heading names no commit" in err
+
+
+def test_classes_fail_a_class_the_cited_review_gives_only_in_prose_not_as_a_class_statement(tmp_path):
+    status, err = classed(tmp_path, "- **Reviewer's class:** `same` (PR #5 review 52)")
+    assert status == 1 and "does not state the class `same` for entry 1" in err
+
+
+def test_classes_pass_a_class_stated_in_the_numbered_form_for_this_entry_and_fail_one_numbered_for_another(tmp_path):
+    assert classed(tmp_path, "- **Reviewer's class:** `same` (PR #5 review 54)")[0] == 0
+    status, err = classed(tmp_path, "- **Reviewer's class:** `same` (PR #5 review 53)")
+    assert status == 1 and "does not state the class `same` for entry 1" in err
+    # a review that numbers its classes is read by its numbers only
+    assert classed(tmp_path, "- **Reviewer's class:** `same` (PR #5 review 55)")[0] == 1
+
+
+def test_classes_fail_a_review_by_a_login_outside_reviewer_logins_even_one_in_agent_logins(tmp_path):
+    status, err = classed(tmp_path, "- **Reviewer's class:** `same` (PR #6 review 60)")
+    assert status == 1 and f"is by {AGENT}" in err
+
+
+def test_classes_fail_a_class_the_cited_review_does_not_give(tmp_path):
+    status, err = classed(tmp_path, "- **Reviewer's class:** `same` (PR #7 review 70)")
+    assert status == 1 and "does not state the class `same` for entry 1" in err
+
+
+def test_classes_fail_a_class_whose_review_cannot_be_read_in_this_repository(tmp_path):
+    status, err = classed(tmp_path, "- **Reviewer's class:** `same` (PR #5 review 51)")
+    assert status == 1 and "PR #5 review 51 could not be read in o/app" in err
+    status, err = classed(tmp_path, "- **Reviewer's class:** `same` (PR #5 review 50)", GITHUB_REPOSITORY="o/elsewhere")
+    assert status == 1 and "could not be read in o/elsewhere" in err
+
+
+def test_classes_fail_every_class_when_reviewer_logins_is_empty_or_github_repository_is_not_set(tmp_path):
+    assert classed(tmp_path, "- **Reviewer's class:** `same` (PR #5 review 50)", REVIEWER_LOGINS="")[0] == 1
+    assert classed(tmp_path, "- **Reviewer's class:** `same` (PR #5 review 50)", GITHUB_REPOSITORY="")[0] == 1
+
+
+def test_classes_are_not_looked_up_when_classes_are_not_required(tmp_path):
+    assert classed(tmp_path, "- **Reviewer's class:** pending", REQUIRE_CLASSES="")[0] == 0
+
+
+# --- check-exception-approvals.py -----------------------------------------------------------------------------------
+# An exception or a pending allowance counts only with the reviewer's APPROVED review of the entry, given in this
+# repository and not in another. GitHub's answers come from a fixture file; each case breaks one rule.
+
+EXC = "specs/F-09.01-x.spec.ts :: [S-09.01.01] A story › differs @new-only"
+PEND = "pending/F-09.01-x.spec.ts :: [S-09.01.01] A story › waits"
+URL_HERE = "https://github.com/o/app/pull/5#pullrequestreview-50"
+URL_ELSEWHERE = "https://github.com/someone/fork/pull/5#pullrequestreview-50"
+EXC_FILE = "e2e/parity-exceptions.yaml"
+PEND_FILE = "e2e/pending-allowed.yaml"
+
+
+def exc_yaml(approval, reason="the new behaviour"):
+    return f'exceptions:\n  - test: "{EXC}"\n    kind: approved-change\n    difference: D-01\n    reason: {reason}\n    approval: {approval}\n'
+
+
+def pend_yaml(approval, reason="waits for the owner"):
+    return f'pending:\n  - test: "{PEND}"\n    reason: {reason}\n    approval: {approval}\n'
+
+
+def answers(repo, pr, rid, file, content, login=REVIEWER, state="APPROVED"):
+    """GitHub's answers for review `rid` on pull request `pr` of `repo`, which adds `file` as `content`."""
+    import base64
+    return {
+        f"repos/{repo}/pulls/{pr}/reviews/{rid}": {"user": {"login": login}, "state": state, "commit_id": "c0ffee"},
+        f"repos/{repo}/pulls/{pr}/files?per_page=100": [{"filename": file, "patch": "\n".join(f"+{l}" for l in content.split("\n"))}],
+        f"repos/{repo}/contents/{file}?ref=c0ffee": {"content": base64.b64encode(content.encode()).decode()},
+    }
+
+
+def approvals(tmp_path, files: dict, fixture: dict, args=None, **env):
+    approvals.n = getattr(approvals, "n", 0) + 1
+    repo = tmp_path / f"approvals-{approvals.n}"
+    for f, text in files.items():
+        (repo / f).parent.mkdir(parents=True, exist_ok=True)
+        (repo / f).write_text(text)
+    repo.mkdir(parents=True, exist_ok=True)
+    (repo / "fixture.json").write_text(json.dumps(fixture))
+    settings = {"GITHUB_REPOSITORY": "o/app", "REVIEWER_LOGINS": REVIEWER, "AGENT_LOGINS": AGENT,
+                "GH_API_FIXTURE": str(repo / "fixture.json"), **env}
+    r = subprocess.run([sys.executable, str(CI / "check-exception-approvals.py"), *(args or files)], cwd=repo,
+                       capture_output=True, text=True, env=gate_env(**settings))
+    return r.returncode, r.stdout + r.stderr
+
+
+def test_approvals_accept_an_exception_approved_by_the_reviewer_on_a_pull_request_of_this_repository_that_adds_it(tmp_path):
+    status, out = approvals(tmp_path, {EXC_FILE: exc_yaml(URL_HERE)}, answers("o/app", 5, 50, EXC_FILE, exc_yaml(URL_HERE)))
+    assert status == 0, out
+    assert f"{EXC_FILE}: 1 of 1 exceptions entries approved by the reviewer" in out
+
+
+def test_approvals_refuse_a_url_naming_another_repository_even_where_that_repository_holds_a_matching_approval(tmp_path):
+    status, out = approvals(tmp_path, {EXC_FILE: exc_yaml(URL_ELSEWHERE)}, answers("someone/fork", 5, 50, EXC_FILE, exc_yaml(URL_ELSEWHERE)))
+    assert status == 1 and "not in this repository (o/app)" in out
+    status, out = approvals(tmp_path, {PEND_FILE: pend_yaml(URL_ELSEWHERE)}, answers("someone/fork", 5, 50, PEND_FILE, pend_yaml(URL_ELSEWHERE)))
+    assert status == 1 and "not in this repository (o/app)" in out
+
+
+def test_approvals_refuse_to_run_without_github_repository(tmp_path):
+    status, out = approvals(tmp_path, {EXC_FILE: exc_yaml(URL_HERE)}, answers("o/app", 5, 50, EXC_FILE, exc_yaml(URL_HERE)), GITHUB_REPOSITORY="")
+    assert status == 1 and "GITHUB_REPOSITORY is not set" in out
+
+
+def test_approvals_refuse_an_exception_whose_review_is_by_a_login_outside_reviewer_logins_or_not_approved(tmp_path):
+    files = {EXC_FILE: exc_yaml(URL_HERE)}
+    assert approvals(tmp_path, files, answers("o/app", 5, 50, EXC_FILE, exc_yaml(URL_HERE), login=AGENT))[0] == 1
+    assert approvals(tmp_path, files, answers("o/app", 5, 50, EXC_FILE, exc_yaml(URL_HERE), state="COMMENTED"))[0] == 1
+    # no reviewer named at all: nothing can be accepted
+    status, out = approvals(tmp_path, files, answers("o/app", 5, 50, EXC_FILE, exc_yaml(URL_HERE)), REVIEWER_LOGINS="")
+    assert status == 1 and "REVIEWER_LOGINS is empty" in out
+
+
+def test_approvals_refuse_an_exception_changed_after_the_reviewed_commit(tmp_path):
+    status, out = approvals(tmp_path, {EXC_FILE: exc_yaml(URL_HERE, "another reason")}, answers("o/app", 5, 50, EXC_FILE, exc_yaml(URL_HERE)))
+    assert status == 1 and "the reviewed commit has no entry" in out
+
+
+def test_approvals_accept_a_pending_allowance_approved_by_the_reviewer_on_a_pull_request_of_this_repository_that_adds_it(tmp_path):
+    status, out = approvals(tmp_path, {PEND_FILE: pend_yaml(URL_HERE)}, answers("o/app", 5, 50, PEND_FILE, pend_yaml(URL_HERE)))
+    assert status == 0, out
+
+
+def test_approvals_refuse_a_pending_allowance_that_is_not_the_reviewers_approval_of_it(tmp_path):
+    files = {PEND_FILE: pend_yaml(URL_HERE)}
+    # by the author
+    assert approvals(tmp_path, files, answers("o/app", 5, 50, PEND_FILE, pend_yaml(URL_HERE), login=AGENT))[0] == 1
+    # no review URL
+    assert approvals(tmp_path, {PEND_FILE: pend_yaml("pending")}, {})[0] == 1
+    # the reviewed pull request does not add it
+    assert approvals(tmp_path, files, answers("o/app", 5, 50, PEND_FILE, "pending: []\n"))[0] == 1
+    # its reason changed after the review
+    assert approvals(tmp_path, {PEND_FILE: pend_yaml(URL_HERE, "another reason")}, answers("o/app", 5, 50, PEND_FILE, pend_yaml(URL_HERE)))[0] == 1
+
+
+def test_approvals_treat_a_missing_allow_list_as_nothing_to_check_beside_an_exceptions_file_that_is_still_checked(tmp_path):
+    files = {EXC_FILE: exc_yaml(URL_HERE)}
+    status, out = approvals(tmp_path, files, answers("o/app", 5, 50, EXC_FILE, exc_yaml(URL_HERE)), args=[EXC_FILE, PEND_FILE])
+    assert status == 0 and f"{PEND_FILE}: absent; no entries to check" in out
+    # the exceptions file is still checked: with no answers from GitHub its entry is refused
+    assert approvals(tmp_path, files, {}, args=[EXC_FILE, PEND_FILE])[0] == 1
+
+
+def test_approvals_refuse_a_file_that_holds_both_lists(tmp_path):
+    both = exc_yaml(URL_HERE) + "pending: []\n"
+    assert approvals(tmp_path, {EXC_FILE: both}, answers("o/app", 5, 50, EXC_FILE, both))[0] == 1
+
+
+def test_approvals_ask_github_for_a_file_by_its_path_from_the_root_whatever_the_leading_dot(tmp_path):
+    # the workflow passes "$E2E_DIR/e2e/…", which is "./e2e/…" for a suite at the repository root
+    files = {EXC_FILE: exc_yaml(URL_HERE)}
+    status, out = approvals(tmp_path, files, answers("o/app", 5, 50, EXC_FILE, exc_yaml(URL_HERE)), args=[f"./{EXC_FILE}", f"./{PEND_FILE}"])
+    assert status == 0, out
+    nested = f"web/{EXC_FILE}"
+    assert approvals(tmp_path, {nested: exc_yaml(URL_HERE)}, answers("o/app", 5, 50, nested, exc_yaml(URL_HERE)), args=[nested])[0] == 0
+    # the same entry approved for a file at another path is not an approval of this one
+    assert approvals(tmp_path, {nested: exc_yaml(URL_HERE)}, answers("o/app", 5, 50, EXC_FILE, exc_yaml(URL_HERE)), args=[nested])[0] == 1
+
+
+# --- merge-check.mjs ------------------------------------------------------------------------------------------------
+# Rule 1 (the required checks on the head), rule 2 (the legacy job), rules 5 and 6 (which files call for the reviewer's
+# approval, and what a gate change may carry), then the command line against a stand-in `gh`.
+
+SOURCE_CHECKS = "backend,frontend,lint,e2e,parity,design-changes"   # a pipeline with a lint job that compares on every pull request
+
+
+def mc(code: str, **env):
+    """Run a snippet that imports merge-check.mjs under the given settings and prints one JSON value."""
+    names = "REQUIRED_CHECKS, besideGates, changesSuite, checkRunProblems, currentCheckRuns, isGate, needsReviewerApproval"
+    r = subprocess.run(["node", "--input-type=module", "-e", f"import {{ {names} }} from {json.dumps((CI / 'merge-check.mjs').as_uri())};\n{code}"],
+                       capture_output=True, text=True, env=gate_env(**env))
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+def test_merge_check_asks_for_the_reviewers_approval_on_a_change_to_the_pending_allow_list_as_for_the_exceptions_file():
+    assert mc("""console.log(JSON.stringify([
+      needsReviewerApproval(['e2e/pending-allowed.yaml', 'e2e/specs/F-03.01-orders.spec.ts']),
+      needsReviewerApproval(['e2e/parity-exceptions.yaml']),
+      needsReviewerApproval(['ci/design-change-check.mjs']),
+      needsReviewerApproval(['app/routes/home.tsx', 'e2e/specs/F-03.01-orders.spec.ts'])]));""") == [True, True, True, False]
+
+
+def test_merge_check_lets_a_gate_change_carry_its_tests_wiring_and_the_contract_directory_and_nothing_else():
+    assert mc("""console.log(JSON.stringify([
+      besideGates(['ci/select-pr-specs.mjs', 'test/unit/x.test.ts', '.agent/contract.yaml', 'package.json']),
+      besideGates(['.agentic/VERSION', 'e2e/pending-allowed.yaml', 'e2e/parity-exceptions.yaml', 'e2e/specs/F-03.01-orders.spec.ts', 'docs/x.md'])]));""") == \
+        [[], ["e2e/pending-allowed.yaml", "e2e/parity-exceptions.yaml", "e2e/specs/F-03.01-orders.spec.ts", "docs/x.md"]]   # not the pending allow-list
+
+
+def test_merge_check_gates_are_the_workflows_the_pipeline_scripts_the_vendored_tools_and_the_spec_lint_exactly():
+    files = [".github/workflows/ci.yml", "ci/merge-check.mjs", ".agentic/skills/parity-e2e/scripts/parity.py", "e2e/lint/spec-lint.mjs",
+             ".github/actions/legacy-up/action.yml", "docs/ci/x.md", "src/ci/x.ts", "e2e/linting.md", "package.json", "web/package.json",
+             "tests/x.py", "packages/api/test/x.test.ts"]
+    code = f"const f = {json.dumps(files)}; console.log(JSON.stringify([f.filter(isGate), besideGates(f)]));"
+    assert mc(code) == [files[:4], [".github/actions/legacy-up/action.yml", "docs/ci/x.md", "src/ci/x.ts", "e2e/linting.md",
+                                    "web/package.json", "tests/x.py", "packages/api/test/x.test.ts"]]
+
+
+def test_merge_check_paths_follow_the_settings():
+    code = """console.log(JSON.stringify([
+      needsReviewerApproval(['web/e2e/pending-allowed.yaml']), needsReviewerApproval(['e2e/pending-allowed.yaml']),
+      isGate('web/e2e/lint/rules.mjs'), isGate('e2e/lint/rules.mjs'), changesSuite(['web/e2e/specs/a.spec.ts']),
+      changesSuite(['web/playwright.config.ts']), changesSuite(['e2e/specs/a.spec.ts'])]));"""
+    assert mc(code, E2E_DIR="web") == [True, False, True, False, True, True, False]
+    assert mc(code, E2E_DIR="./web/") == mc(code, E2E_DIR="web")
+    assert mc(code) == [False, True, False, True, False, False, True]
+    code = """console.log(JSON.stringify([isGate('pipeline/x.sh'), isGate('ci/x.sh'), isGate('Makefile'), isGate('Makefile.inc'),
+      needsReviewerApproval(['lists/exceptions.yaml']), needsReviewerApproval(['e2e/parity-exceptions.yaml']),
+      besideGates(['pipeline/x.sh', 'spec/x_spec.rb', 'test/x.test.ts'])]));"""
+    assert mc(code, GATE_PATHS="pipeline/, Makefile", REVIEWED_LISTS="lists/exceptions.yaml", GATE_COMPANIONS="spec/") == \
+        [True, False, True, False, True, False, ["test/x.test.ts"]]
+
+
+def test_merge_check_requires_the_checks_the_templates_run_on_every_pull_request_or_the_ones_the_setting_names():
+    assert mc("console.log(JSON.stringify(REQUIRED_CHECKS));") == ["backend", "frontend", "e2e", "evidence-gate", "design-changes"]
+    assert mc("console.log(JSON.stringify(REQUIRED_CHECKS));", REQUIRED_CHECKS=SOURCE_CHECKS) == \
+        ["backend", "frontend", "lint", "e2e", "parity", "design-changes"]              # exactly these: no evidence gate
+    assert mc("console.log(JSON.stringify(REQUIRED_CHECKS));", REQUIRED_CHECKS=" ") == ["backend", "frontend", "e2e", "evidence-gate", "design-changes"]
+
+
+PASS_JS = "const HEAD = 'abcdef1234567890'; const pass = (name, id = 1) => ({ name, id, status: 'completed', conclusion: 'success' });\n"
+
+
+def test_merge_check_lets_every_required_check_passing_through_and_refuses_each_one_that_has_no_run_on_the_head():
+    code = PASS_JS + """
+      const all = checkRunProblems(REQUIRED_CHECKS.map((n) => pass(n)), HEAD).why;
+      const each = REQUIRED_CHECKS.map((missing) => checkRunProblems(REQUIRED_CHECKS.filter((n) => n !== missing).map((n) => pass(n)), HEAD).why);
+      console.log(JSON.stringify({ all, each, required: REQUIRED_CHECKS }));"""
+    for env in ({}, {"REQUIRED_CHECKS": SOURCE_CHECKS}):
+        got = mc(code, **env)
+        assert got["all"] == []
+        assert got["each"] == [[f"{name}: no run on the head commit abcdef1 (required)"] for name in got["required"]]
+        assert len(got["required"]) >= 5
+
+
+def test_merge_check_reads_the_latest_run_of_a_name_a_later_failure_refuses_a_later_pass_clears():
+    code = PASS_JS + """
+      const failed = { name: 'parity', id: 2, status: 'completed', conclusion: 'failure' };
+      const base = REQUIRED_CHECKS.filter((n) => n !== 'parity').map((n) => pass(n));
+      console.log(JSON.stringify([checkRunProblems([...base, pass('parity', 1), failed], HEAD).why,
+        checkRunProblems([...base, failed, pass('parity', 3)], HEAD).why]));"""
+    later_failure, later_pass = mc(code, REQUIRED_CHECKS=SOURCE_CHECKS)
+    assert "parity: failure (required)" in later_failure and later_pass == []
+    # a check that is not required still refuses while its latest run failed, and a skipped required check is no pass
+    later_failure, later_pass = mc(code)
+    assert later_failure == ["parity: failure"] and later_pass == []
+    skipped = mc(PASS_JS + """console.log(JSON.stringify(checkRunProblems(
+      REQUIRED_CHECKS.map((n) => (n === 'e2e' ? { ...pass(n), conclusion: 'skipped' } : pass(n))), HEAD).why));""")
+    assert skipped == ["e2e: skipped (required)"]
+
+
+REPLACED_JS = """const HEAD = 'abcdef1234567890';
+const run = (name, id, suite, conclusion) => ({ name, id, status: 'completed', conclusion, check_suite: { id: suite } });
+const OLD = { id: 10, workflow_id: 7, check_suite_id: 100 };
+const NEW = { id: 11, workflow_id: 7, check_suite_id: 200 };
+// The older run was cancelled before its legacy matrix expanded, so its job is named "parity-legacy" and the newer
+// run's "parity-legacy (1)": the latest-by-name rule alone never replaces it.
+const cancelled = [...REQUIRED_CHECKS.map((n, i) => run(n, i + 1, 100, 'cancelled')), run('parity-legacy', 50, 100, 'cancelled')];
+const passed = [...REQUIRED_CHECKS.map((n, i) => run(n, i + 60, 200, 'success')), run('parity-legacy (1)', 90, 200, 'success')];
+"""
+
+
+def test_merge_check_drops_the_check_runs_of_a_workflow_run_replaced_on_the_same_head_and_keeps_the_newest_runs():
+    for env in ({}, {"REQUIRED_CHECKS": SOURCE_CHECKS}):
+        names, why = mc(REPLACED_JS + """const kept = currentCheckRuns([...cancelled, ...passed], [OLD, NEW]);
+          console.log(JSON.stringify([kept.map((r) => r.name), checkRunProblems(kept, HEAD).why]));""", **env)
+        assert "parity-legacy" not in names and "parity-legacy (1)" in names and why == []
+
+
+def test_merge_check_still_refuses_when_the_newest_run_is_the_cancelled_one():
+    why = mc(REPLACED_JS + """const kept = currentCheckRuns([...passed, ...cancelled], [{ ...OLD, check_suite_id: 200 }, { ...NEW, check_suite_id: 100 }]);
+      console.log(JSON.stringify(checkRunProblems(kept, HEAD).why));""")
+    assert "parity-legacy: cancelled" in why
+
+
+def test_merge_check_keeps_the_newest_run_of_each_workflow_and_check_runs_that_belong_to_no_workflow_run():
+    names = mc(REPLACED_JS + """const other = { id: 5, workflow_id: 8, check_suite_id: 300 };
+      const foreign = run('external', 99, 400, 'failure');
+      const kept = currentCheckRuns([...cancelled, ...passed, run('docs', 95, 300, 'failure'), foreign], [OLD, NEW, other]);
+      console.log(JSON.stringify(kept.map((r) => r.name)));""")
+    assert "docs" in names and "external" in names
+
+
+MERGE_GH = r'''#!/usr/bin/env python3
+"""Stand-in for `gh` under merge-check.mjs: answers `api`, `variable get` and `repo view` from FAKE_GH_STATE."""
+import json, os, sys
+state = json.load(open(os.environ["FAKE_GH_STATE"]))
+a = sys.argv[1:]
+if a[0] == "api":
+    path = [x for x in a[1:] if not x.startswith("--")][0]
+    answer = state["search"] if path.startswith("search/issues") else state["api"].get(path)
+    if answer is None:
+        sys.exit("gh: Not Found (HTTP 404)")
+    print(json.dumps([answer] if "--slurp" in a else answer))
+elif a[:2] == ["variable", "get"]:
+    if a[2] not in state.get("variables", {}):
+        sys.exit("variable not found")
+    print(state["variables"][a[2]])
+elif a[:2] == ["repo", "view"]:
+    if not state.get("repo"):
+        sys.exit("no git remotes found")
+    print(state["repo"])
+else:
+    sys.exit(f"unexpected gh call: {a}")
+'''
+HEAD_SHA, BASE_SHA = "a" * 40, "b" * 40
+
+
+def merge_state(files, checks=None, legacy="skipped", labels=(), reviews=(), scheduled=(), broken=(), first_pipeline=False):
+    """What GitHub holds for pull request 7 of o/r: its files, its head's check runs (one workflow run), and main."""
+    names = checks if checks is not None else ["backend", "frontend", "e2e", "evidence-gate", "design-changes"]
+    runs = [{"name": n, "id": i + 1, "status": "completed", "conclusion": "success", "check_suite": {"id": 100}} for i, n in enumerate(names)]
+    if legacy:
+        name = "parity-legacy" if legacy == "skipped" else "parity-legacy (1)"     # a skipped matrix job reports under its bare name
+        runs.append({"name": name, "id": 90, "status": "completed", "conclusion": legacy, "check_suite": {"id": 100}})
+    api = {
+        "repos/o/r/pulls/7": {"head": {"sha": HEAD_SHA}, "base": {"sha": BASE_SHA}, "labels": [{"name": l} for l in labels]},
+        "repos/o/r/pulls/7/files?per_page=100": [{"filename": f} for f in files],
+        f"repos/o/r/commits/{HEAD_SHA}/check-runs?per_page=100": {"check_runs": runs},
+        f"repos/o/r/actions/runs?head_sha={HEAD_SHA}&per_page=100": {"workflow_runs": [{"id": 10, "workflow_id": 7, "check_suite_id": 100}]},
+        "repos/o/r/actions/workflows/ci.yml/runs?event=schedule&branch=main&status=completed&per_page=20": {"workflow_runs": list(scheduled)},
+        "repos/o/r/pulls/7/reviews?per_page=100": list(reviews),
+    }
+    if not first_pipeline:
+        api[f"repos/o/r/contents/.github/workflows/ci.yml?ref={BASE_SHA}"] = {"name": "ci.yml"}
+    return {"api": api, "search": {"items": list(broken)}, "variables": {"REVIEWER_LOGINS": REVIEWER}, "repo": "o/r"}
+
+
+@pytest.fixture
+def merge_check(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "gh").write_text(MERGE_GH.replace("/usr/bin/env python3", sys.executable))
+    (bin_dir / "gh").chmod(0o755)
+
+    def run(state, *args, repository="o/r", **env):
+        (tmp_path / "gh-state.json").write_text(json.dumps(state))
+        settings = {"PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}", "FAKE_GH_STATE": str(tmp_path / "gh-state.json"), **env}
+        if repository:
+            settings["GITHUB_REPOSITORY"] = repository
+        r = subprocess.run(["node", str(CI / "merge-check.mjs"), *(args or ("7",))], cwd=tmp_path, capture_output=True, text=True,
+                           env=gate_env(**settings))
+        return r.returncode, r.stdout + r.stderr
+    return run
+
+
+def test_merge_check_command_lets_a_green_pull_request_merge_and_says_why_another_may_not(merge_check):
+    status, out = merge_check(merge_state(["src/orders.ts"]))
+    assert status == 0 and f"#7 may merge (head {HEAD_SHA[:7]}): every rule holds" in out, out
+    status, out = merge_check(merge_state(["src/orders.ts"], checks=["backend", "frontend", "e2e", "design-changes"]))
+    assert status == 1 and "#7 may NOT merge" in out and f"evidence-gate: no run on the head commit {HEAD_SHA[:7]} (required)" in out
+    assert merge_check(merge_state(["src/orders.ts"]), "seven")[0] == 2
+    # main is red, and the last scheduled run failed on something other than infrastructure
+    status, out = merge_check(merge_state(["src/orders.ts"], broken=[{"number": 12}]))
+    assert status == 1 and "main is red (#12); only a pull request labelled fixes-main may merge" in out
+    assert merge_check(merge_state(["src/orders.ts"], broken=[{"number": 12}], labels=["fixes-main"]))[0] == 0
+    red = {"id": 55, "conclusion": "failure", "html_url": "https://github.example/o/r/actions/runs/55"}
+    state = merge_state(["src/orders.ts"], scheduled=[red])
+    state["api"]["repos/o/r/actions/runs/55/jobs?per_page=100"] = {"jobs": [{"steps": [{"name": "run the suite", "conclusion": "failure"}]}]}
+    status, out = merge_check(state)
+    assert status == 1 and "the last scheduled run on main is failure" in out
+    state["api"]["repos/o/r/actions/runs/55/jobs?per_page=100"] = {"jobs": [{"steps": [{"name": "infra: legacy up", "conclusion": "failure"}]}]}
+    assert merge_check(state)[0] == 0                                     # infrastructure only: the run before it decides
+
+
+def test_merge_check_command_asks_for_the_legacy_job_when_the_suite_changes_or_on_every_pull_request_when_set(merge_check):
+    code, suite = ["src/orders.ts"], ["src/orders.ts", "e2e/specs/F-03.01-orders.spec.ts"]
+    assert merge_check(merge_state(code))[0] == 0                         # the legacy job was skipped: nothing in the suite changed
+    status, out = merge_check(merge_state(suite))
+    assert status == 1 and f"the pull request changes the suite and the legacy job has not passed on {HEAD_SHA[:7]}: parity-legacy skipped" in out
+    status, out = merge_check(merge_state(suite, legacy=None))
+    assert status == 1 and "the legacy job has not passed" in out and "(no run)" in out
+    assert merge_check(merge_state(suite, legacy="failure"))[0] == 1
+    assert merge_check(merge_state(suite, legacy="success"))[0] == 0
+    # a pipeline that runs the whole legacy suite on every pull request
+    status, out = merge_check(merge_state(code), LEGACY_EVERY_PR="on")
+    assert status == 1 and f"the legacy job has not passed on {HEAD_SHA[:7]}: parity-legacy skipped" in out and "changes the suite" not in out
+    assert merge_check(merge_state(code, legacy="success"), LEGACY_EVERY_PR="on")[0] == 0
+
+
+def test_merge_check_command_holds_a_gate_change_to_the_reviewers_approval_on_the_head_and_to_nothing_else(merge_check):
+    approved = {"user": {"login": REVIEWER}, "state": "APPROVED", "commit_id": HEAD_SHA}
+    status, out = merge_check(merge_state(["ci/merge-check.mjs", "src/orders.ts"]))
+    assert status == 1 and f"has no APPROVED review on {HEAD_SHA[:7]} by {REVIEWER}" in out
+    assert "the pull request changes a gate and also changes src/orders.ts; a gate change changes nothing else" in out
+    assert merge_check(merge_state(["ci/merge-check.mjs"], reviews=[approved]))[0] == 0
+    for review in ({**approved, "commit_id": "c" * 40}, {**approved, "state": "COMMENTED"}, {**approved, "user": {"login": AGENT}}):
+        assert merge_check(merge_state(["ci/merge-check.mjs"], reviews=[review]))[0] == 1, review
+    # an exception travels with its spec: the reviewer's approval, and the legacy job for the suite it changes
+    travels = ["e2e/parity-exceptions.yaml", "e2e/specs/F-03.01-orders.spec.ts", "src/orders.ts"]
+    assert merge_check(merge_state(travels, legacy="success"))[0] == 1
+    assert merge_check(merge_state(travels, legacy="success", reviews=[approved]))[0] == 0
+    # the first pipeline lands with the scaffold it tests: the base has no workflow
+    first = merge_state(["ci/merge-check.mjs", ".github/workflows/ci.yml", "src/orders.ts"], reviews=[approved], first_pipeline=True)
+    assert merge_check(first)[0] == 0
+    # the reviewer's logins come from the setting before the repository variable
+    assert merge_check(merge_state(["ci/merge-check.mjs"], reviews=[approved]), REVIEWER_LOGINS="someone-else")[0] == 1
+
+
+def test_merge_check_command_names_no_repository_of_its_own(merge_check):
+    state = merge_state(["src/orders.ts"])
+    assert merge_check(state, repository=None)[0] == 0                    # the repository of the checkout, as gh names it
+    status, out = merge_check({**state, "repo": ""}, repository=None)
+    assert status == 2 and "set GITHUB_REPOSITORY to owner/repository" in out
+    other = json.loads(json.dumps(state).replace("repos/o/r/", "repos/o/other/"))
+    assert merge_check(other, repository="o/other")[0] == 0

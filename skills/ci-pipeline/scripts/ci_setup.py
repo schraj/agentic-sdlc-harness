@@ -10,7 +10,8 @@
 
 install renders .github/workflows/ci.yml (kept if it exists, unless --force), copies the ci/ hook stubs that
 don't exist yet and the ci/ pipeline scripts (the E2E plan, pull-request selection, the red-main item and report,
-the time budget, the culprit search; kept if they exist, unless --force), and vendors this plugin's evidence gate
+the time budget, the culprit search, and the merge gates: the design-change check, the approval check for exceptions
+and pending allowances, the merge check; kept if they exist, unless --force), and vendors this plugin's evidence gate
 and parity tools into .agentic/ with the process version, so CI needs no access to the plugin repository and every
 run is pinned to one process version. Re-run install to refresh .agentic/ after upgrading the plugin.
 
@@ -39,9 +40,12 @@ HOOKS = ("start-app.sh", "legacy-up.sh", "deploy.sh")
 # Node back end: no deploy job (nothing is deployed); db hooks give the app its database server.
 NODE_HOOKS = ("start-app.sh", "legacy-up.sh", "db-up.sh", "wait-db.sh")
 # Pipeline scripts (templates/ci/): the plan of E2E jobs, the pull request's tests, the red-main item and report, the
-# time budget, the culprit search. Both variants; the workflow runs them with the runner's own node.
+# time budget, the culprit search, and the merge gates (the design-change check, the approval check for exceptions and
+# pending allowances, the merge check). Both variants; the workflow runs them with the runner's own node (the approval
+# check with uv).
 CI_SCRIPTS = ("e2e-plan.mjs", "select-pr-specs.mjs", "run-history.mjs", "red-main-issue.mjs", "red-main-report.mjs",
-              "time-budget.mjs", "find-culprit.sh")
+              "time-budget.mjs", "find-culprit.sh",
+              "design-change-check.mjs", "check-exception-approvals.py", "merge-check.mjs")
 NON_PATH_ENV = {"DOTNET_NOLOGO", "DB_PASSWORD", "DATABASE_URL", "LEGACY_MEMBER_PASSWORD"}
 STUB = "is still the template stub"
 PM = {"npm": ("npm ci", "npm run"), "bun": ("bun install --frozen-lockfile", "bun run")}
@@ -131,7 +135,7 @@ def cmd_check(a) -> int:
                 continue
             if not (repo / v).exists() and k != "FRONTEND_DIST":
                 errs.append(f"ci.yml: {k}={v} does not exist")
-        for script in sorted(set(re.findall(r"\bci/[\w.-]+\.(?:mjs|sh)\b", text)) - {f"ci/{h}" for h in HOOKS + NODE_HOOKS}):
+        for script in sorted(set(re.findall(r"\bci/[\w.-]+\.(?:mjs|sh|py)\b", text)) - {f"ci/{h}" for h in HOOKS + NODE_HOOKS}):
             if not (repo / script).is_file():
                 errs.append(f"ci.yml runs {script}, which does not exist: run install")
     for h in (NODE_HOOKS if wf.is_file() and "Node back-end variant" in wf.read_text() else HOOKS):
