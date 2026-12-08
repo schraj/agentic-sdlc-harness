@@ -5,6 +5,12 @@ kind of observation that drove a change: a post-run check, a post-run review, an
 against what the agent did, the agent's own feedback, or the operator's experience at a gate.
 Versions 1 to 3 are not published; `brief.md` is version 4.
 
+## The second reviewer is taken out (7 December 2026), not yet used in a run
+
+| Change | Evidence |
+|---|---|
+| The brief no longer asks for a second reviewer from another model family: no second attack on the design, no second audit, no second class on a design change, no second newcomer test, no per-stage files for it. One reviewer, a subagent that wrote none of what it reviews, does each. The operator's closing reviews run the second family only with `SECOND_REVIEWER=yes` (off by default) | A whole run in which the second reviewer was unavailable from the first hour: the agent still prepared its prompts and marker files at every stage, and said so in its feedback. The operator's decision: get the process efficient with one model first; a second model is a separate improvement to add back later. The earlier text is in this file's history |
+
 ## Legacy file extensions are never kept in addresses (6 December 2026), not yet used in a run
 
 | Change | Evidence |

@@ -655,10 +655,10 @@ json.dump(d, open(p, "w"), indent=2)' "$ARM_HOME/.claude/settings.json"
   done
   sudo -iu "$ARM_USER" bash -lc 'claude --version; node -v; npm -v; git --version; (bd --version 2>&1 || echo "bd: NOT INSTALLED")' | tee "$OPS/toolchain.txt"
   grep -q 'NOT INSTALLED' "$OPS/toolchain.txt" && die "Beads (bd) is not installed for $ARM_USER. Install it, then run setup again"
-  # tools the v4 brief names: the Codex CLI (second reviewer) and Docker (local SQL Server). Warnings, not
+  # tools a run may use: the Codex CLI (only with SECOND_REVIEWER=yes) and Docker (local database). Warnings, not
   # stops: an earlier brief needs neither, and the agent reports a missing one as a broken environment.
   sudo -iu "$ARM_USER" bash -lc '(codex --version 2>&1 || echo "codex: NOT INSTALLED"); (codex login status 2>&1 | head -2 || true); (docker version --format "docker {{.Server.Version}}" 2>&1 | head -1 || echo "docker: NOT AVAILABLE")' | tee -a "$OPS/toolchain.txt"
-  grep -q -e 'codex: NOT INSTALLED' -e 'Not logged in' "$OPS/toolchain.txt" && echo "   WARNING: Codex is not installed or not signed in for $ARM_USER; the second reviewer will be unavailable"
+  [ "${SECOND_REVIEWER:-no}" = yes ] && grep -q -e 'codex: NOT INSTALLED' -e 'Not logged in' "$OPS/toolchain.txt" && echo "   WARNING: Codex is not installed or not signed in for $ARM_USER; the second reviewer will be unavailable"
   grep -q -i -e 'docker: NOT AVAILABLE' -e 'cannot connect' -e 'command not found' "$OPS/toolchain.txt" && echo "   WARNING: Docker does not answer for $ARM_USER; the brief says a local SQL Server runs in Docker"
 
   sudo -u "$ARM_USER" mkdir -p "$AW/$RUN"

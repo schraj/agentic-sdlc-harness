@@ -5,17 +5,18 @@
 #
 # Operator side. Closing reviews of a run's application by sessions that built nothing.
 #
-#   ./closing-review.sh RUN            run the four reviews on a clean clone, then file the findings
+#   ./closing-review.sh RUN            run the reviews on a clean clone, then file the findings
 #   ./closing-review.sh RUN --no-file  run the reviews, write the findings, file nothing (look first)
 #   ./closing-review.sh RUN --file     file the findings of reviews already run
 #   DRY=1 ./closing-review.sh RUN ...  print what would be run and filed
 #
 # Called by build.sh at the WAITING-FOR-CLOSING-REVIEW gate (with AUTO=1), or by hand.
 #
-# Four reviews, each in its own folder under RUN/closing-review/, none seeing another's output:
+# Two reviews, each in its own folder under RUN/closing-review/, neither seeing the other's output:
 #   review-claude       the whole-application review, Claude (REVIEW_MODEL)
-#   review-astra        the same review, GPT-6.2 Astra through Codex
 #   adversarial-claude  starts the application from its README and tries to break it
+# With SECOND_REVIEWER=yes in config.env, two more from a second model family (off by default):
+#   review-astra        the same review, GPT-6.2 Astra through Codex
 #   adversarial-astra   the same aim by reading only (the Codex sandbox does not run the servers)
 #
 # Each writes review.md and findings.json. The findings before the fix round are the run's result
@@ -48,6 +49,7 @@ APP="$OWNER/$APP_NAME"
 OUT="$OPS/closing-review"
 REVIEW_MODEL="${REVIEW_MODEL:-claude-fable-5-2}"
 ASTRA_MODEL="${ASTRA_MODEL:-gpt-6.2-astra}"
+SECOND_REVIEWER="${SECOND_REVIEWER:-no}"   # yes: also run the two Astra reviews
 now() { date -u +%FT%TZ; }
 ghu() { env -u GH_TOKEN gh "$@"; }
 
@@ -86,7 +88,9 @@ run_astra() { # DIR ; a run that leaves no review marks it unavailable, with the
 
 do_reviews() {
   [ ! -e "$OUT/started.txt" ] || { echo "closing-review: $OUT exists; reviews were already run (use --file, or move the folder away)" >&2; exit 1; }
-  if [ -n "$DRY" ]; then echo "would clone $APP four times under $OUT and run: review-claude ($REVIEW_MODEL), review-astra ($ASTRA_MODEL), adversarial-claude, adversarial-astra"; return 0; fi
+  local -a reviews=(review-claude adversarial-claude)
+  [ "$SECOND_REVIEWER" != yes ] || reviews+=(review-astra adversarial-astra)
+  if [ -n "$DRY" ]; then echo "would clone $APP under $OUT once for each of: ${reviews[*]} (Claude: $REVIEW_MODEL$([ "$SECOND_REVIEWER" != yes ] || echo "; Astra: $ASTRA_MODEL"))"; return 0; fi
   mkdir -p "$OUT"; now > "$OUT/started.txt"
   ghu repo clone "$APP" "$OUT/src" -- -q
   git -C "$OUT/src" rev-parse HEAD > "$OUT/commit.txt"
@@ -99,16 +103,20 @@ do_reviews() {
     echo "closing-review: the clone holds legacy source files; not sending it anywhere. Look at $OUT/src" >&2; exit 1
   fi
   local d
-  for d in review-claude review-astra adversarial-claude adversarial-astra; do
+  for d in "${reviews[@]}"; do
     mkdir -p "$OUT/$d"; git clone -q "$OUT/src" "$OUT/$d/app"; git -C "$OUT/$d/app" remote remove origin
   done
-  cp "$REVIEW_DIR/rubric.md" "$OUT/review-claude/"; cp "$REVIEW_DIR/rubric.md" "$OUT/review-astra/"
-  cp "$REVIEW_DIR/prompt-review.md" "$OUT/review-claude/prompt.txt"; cp "$REVIEW_DIR/prompt-review.md" "$OUT/review-astra/prompt.txt"
+  cp "$REVIEW_DIR/rubric.md" "$OUT/review-claude/"
+  cp "$REVIEW_DIR/prompt-review.md" "$OUT/review-claude/prompt.txt"
   cp "$REVIEW_DIR/prompt-adversarial.md" "$OUT/adversarial-claude/prompt.txt"
-  cp "$REVIEW_DIR/prompt-adversarial-reading.md" "$OUT/adversarial-astra/prompt.txt"
-  echo "$(now)  four reviews started on $(cat "$OUT/commit.txt")"
-  run_claude "$OUT/review-claude" & run_astra "$OUT/review-astra" &
-  run_claude "$OUT/adversarial-claude" & run_astra "$OUT/adversarial-astra" &
+  echo "$(now)  ${#reviews[@]} reviews started on $(cat "$OUT/commit.txt")"
+  run_claude "$OUT/review-claude" & run_claude "$OUT/adversarial-claude" &
+  if [ "$SECOND_REVIEWER" = yes ]; then
+    cp "$REVIEW_DIR/rubric.md" "$OUT/review-astra/"
+    cp "$REVIEW_DIR/prompt-review.md" "$OUT/review-astra/prompt.txt"
+    cp "$REVIEW_DIR/prompt-adversarial-reading.md" "$OUT/adversarial-astra/prompt.txt"
+    run_astra "$OUT/review-astra" & run_astra "$OUT/adversarial-astra" &
+  fi
   wait
   now > "$OUT/finished.txt"
   echo "$(now)  reviews finished"
@@ -119,6 +127,7 @@ collect() { # all findings before the fix round -> findings-before-fix.tsv (neve
 import json, os, sys
 out = sys.argv[1]; rows = []; problems = []
 for d in ("review-claude", "review-astra", "adversarial-claude", "adversarial-astra"):
+    if not os.path.isdir(os.path.join(out, d)): continue   # a review that was not asked for
     p = os.path.join(out, d, "findings.json")
     u = os.path.join(out, d, "UNAVAILABLE")
     if os.path.exists(u): problems.append(d + ": " + open(u).read().strip()[:300]); continue
