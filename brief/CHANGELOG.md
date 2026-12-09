@@ -5,7 +5,19 @@ kind of observation that drove a change: a post-run check, a post-run review, an
 against what the agent did, the agent's own feedback, or the operator's experience at a gate.
 Versions 1 to 3 are not published; `brief.md` is version 5.
 
-## The merge rule is judged on GitHub (8 December 2026), not yet used in a run
+## After the first run of version 5 (9 December 2026), not yet used in a run
+
+| Change | Evidence |
+|---|---|
+| A pull request that could weaken the checks needs the reviewer's approving review on its head commit: a change to the test wiring (what chooses and runs the tests), or to a test that exists, as well as a gate, the exceptions file or the pending allow-list as before. New tests, application code and documents merge without it. CI runs Playwright with `--forbid-only`, so a new spec cannot narrow a run to itself | Both closing reviewers of the run found it separately: a pull request could change the test configuration, or delete a test with the code it covered, and merge with no independent review. The run's builder closed it this way in its fix round. A review of every code pull request was drafted first and dropped at the operator's word: about 25 more reviews in a run of that size, for code the part reviews and closing reviews already read |
+| A whole-suite run with no tests fails | A closing reviewer: every shard passed with zero tests, so an emptied project would have been green |
+| The gates read the reviewer's logins from the repository secret only; the fallback to a variable is gone | A closing reviewer: with the secret unset, the builder could set the variable to its own login |
+| The sample of classes at the briefing gate is blind: the criterion only, no class, no reason, and each row readable on its own. The builder reports only the rows where the owner's mark differs | The operator marked a first sample that showed the builder's class and reason beside each row, and agreed on all twenty after corrections; on a second, blind sample his first marks differed on six. Four of the six came from rows that could not be read without the rest of the story |
+| The second classifier runs on a model the operator names, and does not see the first classes. A disagreement between the classifiers about data, permissions, what is stored or sent, or structure goes to the owner's table whichever class won | The second classifier ran on the builder's own model and agreed with it on 257 of 284 rows. Run again on a stronger model it differed on 55, the builder's doubt rule kept its own class on 52, and the operator sided with the stronger model on the largest group. On the blind sample the stronger model matched his first marks on 16 of 20, the builder's final class on 14 |
+| Every change to the wording of a commitment after the owner's approval is listed for him at the owner-decisions round, whatever class the reviewer gave it | A closing reviewer: a commitment gained an exemption after approval; the reviewer classed it `same`, so by the rule it never reached the owner |
+| Not changed: with the tiers on, a pull request still runs its tier before the merge and the whole suite after it | A closing reviewer found that a source-only pull request ran seven smoke tests before merging. The operator's decision: that is what a tier is, and a small application must exercise the same pipeline a large one needs |
+
+## The merge rule is judged on GitHub (8 December 2026), used in one run
 
 | Change | Evidence |
 |---|---|

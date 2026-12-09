@@ -169,7 +169,7 @@ __SETUP_BUN__      - name: Build the app into out/backend and out/frontend
         name: "start the app"
         timeout-minutes: 10
         run: ci/start-app.sh            # serves out/backend + out/frontend, waits until both answer
-      - run: npx playwright test --project new --reporter list,junit --grep "$GREP"   # zero tests fails: tag a smoke set
+      - run: npx playwright test --project new --forbid-only --reporter list,junit --grep "$GREP"   # zero tests fails: tag a smoke set
         working-directory: ${{ env.E2E_DIR }}
         env:
           GREP: ${{ steps.select.outputs.grep }}
@@ -242,8 +242,17 @@ __SETUP_BUN__      - name: Build the app into out/backend and out/frontend
         name: "start the app"
         timeout-minutes: 10
         run: ci/start-app.sh
+      # --pass-with-no-tests lets an empty shard pass, so the suite as a whole is counted once, on the first shard:
+      # a project `new` that lists no tests at all fails here, whatever the shards report.
+      - name: the suite has tests
+        if: ${{ matrix.shard == 1 }}
+        run: |
+          npx playwright test --project new --list > "$RUNNER_TEMP/suite-list.txt" || { cat "$RUNNER_TEMP/suite-list.txt"; echo "::error title=empty suite::the project new lists no tests"; exit 1; }
+          tail -n 1 "$RUNNER_TEMP/suite-list.txt"
+          grep -Eq '^Total: [1-9][0-9]* tests? in ' "$RUNNER_TEMP/suite-list.txt" || { echo "::error title=empty suite::the project new lists no tests"; exit 1; }
+        working-directory: ${{ env.E2E_DIR }}
       # --pass-with-no-tests: a shard can be empty while the suite has fewer files than shards
-      - run: npx playwright test --project new --reporter list,junit --pass-with-no-tests --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+      - run: npx playwright test --project new --forbid-only --reporter list,junit --pass-with-no-tests --shard ${{ matrix.shard }}/${{ strategy.job-total }}
         working-directory: ${{ env.E2E_DIR }}
         env: { PLAYWRIGHT_JUNIT_OUTPUT_FILE: "${{ github.workspace }}/reports/e2e-full/new-${{ matrix.shard }}.xml" }
       # The checks of the new application alone (e2e/checks/: the accessibility scan). Once per run, on the first
@@ -371,7 +380,7 @@ __SETUP_BUN__      - name: Build the app into out/backend and out/frontend
         run: ci/legacy-up.sh
       - run: |
           read -ra specs <<< "$LEGACY_SPECS"     # empty: the whole suite; else the changed spec files
-          npx playwright test --project legacy --reporter list,junit --shard ${{ matrix.shard }}/${{ strategy.job-total }} "${specs[@]}"
+          npx playwright test --project legacy --forbid-only --reporter list,junit --shard ${{ matrix.shard }}/${{ strategy.job-total }} "${specs[@]}"
         working-directory: ${{ env.E2E_DIR }}
         env:
           E2E_PENDING: "1"
@@ -422,7 +431,7 @@ __SETUP_BUN__      - name: Build the app into out/backend and out/frontend
         run: uv run --quiet ci/check-exception-approvals.py "$E2E_DIR/e2e/parity-exceptions.yaml" "$E2E_DIR/e2e/pending-allowed.yaml"
         env:
           GH_TOKEN: ${{ github.token }}
-          REVIEWER_LOGINS: ${{ secrets.REVIEWER_LOGINS || vars.REVIEWER_LOGINS }}   # the secret: a variable can be set by more accounts
+          REVIEWER_LOGINS: ${{ secrets.REVIEWER_LOGINS }}   # the secret alone: a variable can be set by more accounts
       - name: Compare legacy and new
         working-directory: ${{ env.E2E_DIR }}
         run: |
@@ -454,7 +463,7 @@ __SETUP_BUN__      - name: Build the app into out/backend and out/frontend
           HEAD: ${{ github.event.pull_request.head.sha }}
           REQUIRE_CLASSES: ${{ vars.DESIGN_CLASSES_REQUIRED }}
           GH_TOKEN: ${{ github.token }}
-          REVIEWER_LOGINS: ${{ secrets.REVIEWER_LOGINS || vars.REVIEWER_LOGINS }}   # the secret: a variable can be set by more accounts
+          REVIEWER_LOGINS: ${{ secrets.REVIEWER_LOGINS }}   # the secret alone: a variable can be set by more accounts
 
   evidence-gate:
     needs: [backend, frontend, e2e-smoke, e2e-full]   # whichever E2E job ran; the other is skipped

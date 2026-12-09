@@ -531,10 +531,11 @@ do_setup() {
 
   say "3. repository variables, and the reviewer's logins as a secret"
   [ -z "$REVIEWER_APP_LOGIN" ] || x ghu variable set REVIEWER_LOGINS -R "$APP" -b "$REVIEWER_APP_LOGIN"
-  # The gates read the secret before the variable: the builder's App can set variables, not secrets. The variable
-  # stays so that the builder can read who the reviewer is. Not run from this repository as-is.
+  # The gates on GitHub read the secret and never the variable: the builder's App can set variables, not secrets.
+  # The variable stays so that the builder can read who the reviewer is, and for a run of the merge check by hand.
+  # Not run from this repository as-is.
   [ -z "$REVIEWER_APP_LOGIN" ] || x ghu secret set REVIEWER_LOGINS -R "$APP" -b "$REVIEWER_APP_LOGIN"
-  [ -n "$REVIEWER_APP_LOGIN" ] || echo "   WARNING: no REVIEWER_APP_LOGIN, so no login's approval counts: the merge gate will refuse every change to a gate, an exception or a pending allowance"
+  [ -n "$REVIEWER_APP_LOGIN" ] || echo "   WARNING: no REVIEWER_APP_LOGIN, so no login's approval counts: the merge gate will refuse every change to a gate, an exception, a pending allowance, the test wiring or an existing test"
   for r in "$APP" "$NOTES"; do
     x ghu variable set AGENT_LOGINS  -R "$r" -b "$AGENT_APP_LOGIN"
     x ghu variable set PARITY_RUNNER -R "$r" -b "$PARITY_RUNNER"
@@ -616,7 +617,8 @@ do_setup() {
     python3 -I "$HERE/fill_brief.py" "$HERE/$BRIEF_FILE" "$profile" "$1" \
       RUN="$RUN" OWNER="$OWNER" APP_REPO="$APP_NAME" NOTES_REPO="$NOTES_NAME" LEGACY_REPO="$LEGACY_REPO" \
       ARM_USER="$ARM_USER" AGENTIC_WORKSPACES="$AW" LEGACY_URL="$url" \
-      AGENT_APP_LOGIN="$AGENT_APP_LOGIN" PARITY_RUNNER="$PARITY_RUNNER" APP_VISIBILITY="$APP_VISIBILITY" REVIEWER_IDENTITY="$rid" ${extra[@]+"${extra[@]}"}
+      AGENT_APP_LOGIN="$AGENT_APP_LOGIN" PARITY_RUNNER="$PARITY_RUNNER" APP_VISIBILITY="$APP_VISIBILITY" REVIEWER_IDENTITY="$rid" \
+      CLASSIFIER_MODEL="${CLASSIFIER_MODEL:-$BUILD_MODEL}" ${extra[@]+"${extra[@]}"}
   }
   fill_brief "CLAUDE.md" > "$OPS/CLAUDE.md" || die "could not fill the CLAUDE.md block of $BRIEF_FILE from $profile"
   [ -s "$OPS/CLAUDE.md" ] || die "$BRIEF_FILE has an empty CLAUDE.md block"

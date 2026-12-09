@@ -49,9 +49,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           MERGE_GATE: "1"
-          REVIEWER_LOGINS: ${{ secrets.REVIEWER_LOGINS || vars.REVIEWER_LOGINS }}
-          FROM_SECRET: ${{ secrets.REVIEWER_LOGINS != '' }}
+          REVIEWER_LOGINS: ${{ secrets.REVIEWER_LOGINS }}   # the secret alone: a variable can be set by more accounts
         run: |
-          if [ "$FROM_SECRET" = true ]; then echo "The reviewer's logins: from the repository secret REVIEWER_LOGINS."
-          else echo "::warning title=merge-gate::The secret REVIEWER_LOGINS is not set, so the reviewer's logins come from the repository variable, which any account that can set variables can change. Set the secret."; fi
+          if [ -z "$REVIEWER_LOGINS" ]; then echo "::warning title=merge-gate::The secret REVIEWER_LOGINS is not set, so nobody's approval counts and no pull request that needs the reviewer's review can merge. Set the secret; the variable of the same name is not read."; fi
           node ci/merge-check.mjs --all-open --status
