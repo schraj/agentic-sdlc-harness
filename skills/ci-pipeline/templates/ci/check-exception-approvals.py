@@ -7,10 +7,13 @@
 allowed to wait in e2e/pending/) must be approved by the reviewer, not by its author: its `approval` URL must name a
 pull-request review in this repository (GITHUB_REPOSITORY) that exists, is APPROVED, and is by a login in
 REVIEWER_LOGINS (never AGENT_LOGINS). The approval must be of this entry, not of something else:
-  - the reviewed pull request adds the entry: its diff of the file has an added line naming the entry's test;
   - the reviewed commit carries the entry as it is now: at the review's commit the file has an entry with the same
     fields (exceptions: test, kind, difference, reason; pending: test, reason); only `approval` may be added after
-    the review.
+    the review;
+  - the reviewed pull request adds or changes the entry: it changes the file, and the file at the pull request's
+    base has no entry with those fields. A corrected entry is a changed entry: it needs the reviewer's approval of
+    the pull request that corrects it, and its `approval` then names that review.
+Entries are compared as YAML reads them, never as text, so how a value is quoted or laid out does not matter.
 
   GH_TOKEN=… GITHUB_REPOSITORY=owner/repo REVIEWER_LOGINS=login[,login] \
     uv run ci/check-exception-approvals.py [e2e/parity-exceptions.yaml] [e2e/pending-allowed.yaml]
@@ -41,22 +44,48 @@ def gh(path: str):
     return (json.loads(r.stdout), "") if r.returncode == 0 else (None, r.stderr.strip())
 
 
+def entries_at(owner: str, repo: str, path: str, ref: str, key: str):
+    """(the file's entries at a commit, why they could not be read). A file that is not there has no entries."""
+    blob, err = gh(f"repos/{owner}/{repo}/contents/{path}?ref={ref}")
+    if blob is None:
+        return ([], "") if "404" in err else (None, err)
+    try:
+        doc = yaml.safe_load(base64.b64decode(blob["content"]).decode("utf-8")) or {}
+    except (yaml.YAMLError, KeyError, ValueError, UnicodeDecodeError) as e:
+        return None, f"not readable as YAML: {e}"
+    found = doc.get(key) if isinstance(doc, dict) else None
+    return [e for e in (found or []) if isinstance(e, dict)], ""
+
+
+def holds(entries: list, ex: dict, key: str) -> bool:
+    return any(all(e.get(k) == ex.get(k) for k in FIELDS[key]) for e in entries)
+
+
 def tied(ex: dict, owner: str, repo: str, pr: str, review: dict, path: str, key: str) -> str:
     """Why the review is not an approval of this entry ("" when it is)."""
     files, err = gh(f"repos/{owner}/{repo}/pulls/{pr}/files?per_page=100")
     if files is None:
         return f"the files of pull request #{pr} could not be read ({err})"
-    patch = next((f.get("patch") or "" for f in files if f.get("filename") == path), None)
-    if patch is None:
+    if not any(f.get("filename") == path for f in files):
         return f"pull request #{pr} does not change {path}"
-    if not any(line.startswith("+") and ex["test"] in line for line in patch.splitlines()):
-        return f"pull request #{pr} does not add an entry for this test"
-    blob, err = gh(f"repos/{owner}/{repo}/contents/{path}?ref={review.get('commit_id')}")
+    commit = review.get("commit_id")
+    blob, err = gh(f"repos/{owner}/{repo}/contents/{path}?ref={commit}")
     if blob is None:
         return f"{path} could not be read at the reviewed commit ({err})"
-    then = (yaml.safe_load(base64.b64decode(blob["content"]).decode("utf-8")) or {}).get(key) or []
-    if not any(all(e.get(k) == ex.get(k) for k in FIELDS[key]) for e in then):
+    then, err = entries_at(owner, repo, path, commit, key)
+    if then is None:
+        return f"{path} could not be read at the reviewed commit ({err})"
+    if not holds(then, ex, key):
         return f"the reviewed commit has no entry with this {', '.join(FIELDS[key])}"
+    pull, err = gh(f"repos/{owner}/{repo}/pulls/{pr}")
+    base = ((pull or {}).get("base") or {}).get("sha")
+    if not base:
+        return f"the base of pull request #{pr} could not be read ({err or 'no base commit'})"
+    before, err = entries_at(owner, repo, path, base, key)
+    if before is None:
+        return f"{path} could not be read at the base of pull request #{pr} ({err})"
+    if holds(before, ex, key):
+        return f"pull request #{pr} does not add or change this entry: its base already holds it"
     return ""
 
 URL = re.compile(r"^https://github\.com/([\w.-]+)/([\w.-]+)/pull/(\d+)#pullrequestreview-(\d+)$")

@@ -3,8 +3,8 @@
 # request. Require that status on main (branch protection, set by the repository's owner). The rule itself is
 # ci/merge-check.mjs; this workflow only runs it where the author of a pull request cannot reach:
 #   - every event below runs the workflow file of the default branch, never the pull request's (that is why reviews
-#     arrive through merge-gate-trigger.yml and labels through pull_request_target: a pull_request or
-#     pull_request_review workflow would be the pull request's own copy);
+#     and labels arrive through merge-gate-trigger.yml: a pull_request or pull_request_review workflow would be the
+#     pull request's own copy, and pull_request_target is refused on public repositories by default);
 #   - the checkout is the default branch, so the script and its lists are the merged ones;
 #   - the reviewer's logins come from a repository secret, which an account that can only set variables cannot change.
 # Nothing from a pull request is checked out or run here.
@@ -12,10 +12,8 @@ name: merge-gate
 
 on:
   workflow_run:
-    workflows: [ci, merge-gate-trigger]     # a pipeline run ended (a pull request's, main's or the schedule's); a review arrived
+    workflows: [ci, merge-gate-trigger]     # a pipeline run ended (a pull request's, main's or the schedule's); a review or a label changed
     types: [completed]
-  pull_request_target:
-    types: [labeled, unlabeled]             # parity-full and fixes-main change what the rule asks
   issues:
     types: [opened, closed, reopened]       # the "BROKEN: main is red" item
 

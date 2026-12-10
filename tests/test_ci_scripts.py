@@ -593,6 +593,64 @@ def test_design_check_counts_a_merge_that_drops_a_logged_design_change_from_the_
     assert dropped.returncode == 1 and "Merge main, keeping ours" in dropped.stderr
 
 
+
+DESIGN_TEXT = "# Design\n\nA1 as approved\n\nmiddle\n\nmore\n\nA9 as approved\n"
+
+
+def two_lines(tmp_path, on_main, on_item):
+    """A repository whose `main` and `item` each changed and logged the design since the base; `item` is checked out.
+    Returns (repo, main's head, the log both lines' entries make)."""
+    repo = scratch_repo(tmp_path / "app")
+    commit(repo, {"docs/system-design.md": DESIGN_TEXT, "docs/design-changes.md": "# Design changes\n"}, "base")
+    git(repo, "checkout", "-qb", "item")
+    item_sha = commit(repo, {"docs/system-design.md": on_item}, "Change on item")[:7]
+    git(repo, "checkout", "-q", "main")
+    main_sha = commit(repo, {"docs/system-design.md": on_main}, "Change on main")[:7]
+    log = (f"# Design changes\n\n## 1. On main (commit `{main_sha}`)\n\n- **Sections changed:** A1\n"
+           f"\n## 2. On item (commit `{item_sha}`)\n\n- **Sections changed:** A9\n")
+    main_head = commit(repo, {"docs/design-changes.md": log}, "Log the change on main")
+    git(repo, "checkout", "-q", "item")
+    return repo, main_head, log
+
+
+def test_design_check_does_not_count_a_merge_that_is_gits_own_join_of_two_logged_changes_to_one_file(tmp_path):
+    a1, a9 = DESIGN_TEXT.replace("A1 as approved", "A1 changed"), DESIGN_TEXT.replace("A9 as approved", "A9 changed")
+    repo, main_head, log = two_lines(tmp_path, on_main=a1, on_item=a9)
+    git(repo, "merge", "-q", "--no-edit", "-m", "Merge main into item", "main")
+    assert (repo / "docs/system-design.md").read_text() == a1.replace("A9 as approved", "A9 changed")
+    joined = design_check(repo, main_head)
+    assert joined.returncode == 0, joined.stderr
+    # wording added in the merge commit itself is a design change of its own
+    (repo / "docs/system-design.md").write_text(a1.replace("A9 as approved", "A9 changed") + "\nadded by hand\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "--amend", "-m", "Merge main into item, with a line of its own")
+    evil = design_check(repo, main_head)
+    assert evil.returncode == 1 and "Merge main into item, with a line of its own" in evil.stderr
+
+
+def test_design_check_does_not_count_a_merge_of_a_base_branch_that_squashed_what_this_line_was_built_on(tmp_path):
+    repo = scratch_repo(tmp_path / "app")
+    commit(repo, {"docs/system-design.md": DESIGN_TEXT, "docs/design-changes.md": "# Design changes\n"}, "base")
+    a1 = DESIGN_TEXT.replace("A1 as approved", "A1 changed")
+    git(repo, "checkout", "-qb", "first")
+    first_sha = commit(repo, {"docs/system-design.md": a1}, "A1")[:7]
+    log = f"# Design changes\n\n## 1. A1 (commit `{first_sha}`)\n\n- **Sections changed:** A1\n"
+    commit(repo, {"docs/design-changes.md": log}, "Log A1")
+    git(repo, "checkout", "-qb", "second")                       # built on the first pull request's head
+    second_sha = commit(repo, {"docs/system-design.md": a1.replace("A9 as approved", "A9 changed")}, "A9")[:7]
+    log += f"\n## 2. A9 (commit `{second_sha}`)\n\n- **Sections changed:** A9\n"
+    commit(repo, {"docs/design-changes.md": log}, "Log A9")
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "-q", "--squash", "first")                # the first pull request lands as one new commit
+    git(repo, "commit", "-q", "-m", "A1 (squashed)")
+    main_head = git(repo, "rev-parse", "HEAD")
+    git(repo, "checkout", "-q", "second")
+    git(repo, "merge", "-q", "--no-edit", "-X", "ours", "-m", "Merge main after the squash", "main")   # the log conflicts; the design does not
+    assert git(repo, "diff", "HEAD^1", "HEAD") == ""              # the merge brings in nothing this line did not hold
+    after = design_check(repo, main_head)
+    assert after.returncode == 0, after.stderr
+
+
 # With classes required: the class must be the reviewer's, shown in a review on GitHub. GitHub's answers come from a
 # fixture file (GH_API_FIXTURE); each case breaks one rule.
 REVIEWER = "reviewer-bot[bot]"
@@ -736,13 +794,17 @@ def pend_yaml(approval, reason="waits for the owner"):
     return f'pending:\n  - test: "{PEND}"\n    reason: {reason}\n    approval: {approval}\n'
 
 
-def answers(repo, pr, rid, file, content, login=REVIEWER, state="APPROVED"):
-    """GitHub's answers for review `rid` on pull request `pr` of `repo`, which adds `file` as `content`."""
+def answers(repo, pr, rid, file, content, login=REVIEWER, state="APPROVED", before=None):
+    """GitHub's answers for review `rid` on pull request `pr` of `repo`, which adds `file` as `content`; `before` is
+    the file at the pull request's base (None: the file is not there)."""
     import base64
+    b64 = lambda text: {"content": base64.b64encode(text.encode()).decode()}
     return {
         f"repos/{repo}/pulls/{pr}/reviews/{rid}": {"user": {"login": login}, "state": state, "commit_id": "c0ffee"},
-        f"repos/{repo}/pulls/{pr}/files?per_page=100": [{"filename": file, "patch": "\n".join(f"+{l}" for l in content.split("\n"))}],
-        f"repos/{repo}/contents/{file}?ref=c0ffee": {"content": base64.b64encode(content.encode()).decode()},
+        f"repos/{repo}/pulls/{pr}/files?per_page=100": [{"filename": file}],
+        f"repos/{repo}/pulls/{pr}": {"base": {"sha": "ba5e"}},
+        f"repos/{repo}/contents/{file}?ref=c0ffee": b64(content),
+        **({} if before is None else {f"repos/{repo}/contents/{file}?ref=ba5e": b64(before)}),
     }
 
 
@@ -793,6 +855,45 @@ def test_approvals_refuse_an_exception_changed_after_the_reviewed_commit(tmp_pat
     assert status == 1 and "the reviewed commit has no entry" in out
 
 
+def test_approvals_compare_entries_as_yaml_reads_them_whatever_the_quoting_or_layout(tmp_path):
+    title = 'specs/F-09.01-x.spec.ts :: [S-09.01.01] A story › shows "Sold out" @new-only'
+    quoted = ('exceptions:\n  - test: "specs/F-09.01-x.spec.ts :: [S-09.01.01] A story › shows \\"Sold out\\" @new-only"\n'
+              f'    kind: approved-change\n    difference: "D-01"\n    reason: the new behaviour\n    approval: {URL_HERE}\n')
+    block = (f"exceptions:\n  - test: |-\n      {title}\n    kind: approved-change\n    difference: D-01\n"
+             f"    reason: >-\n      the new\n      behaviour\n    approval: {URL_HERE}\n")
+    for now, reviewed in ((quoted, quoted), (block, quoted), (quoted, block)):
+        status, out = approvals(tmp_path, {EXC_FILE: now}, answers("o/app", 5, 50, EXC_FILE, reviewed))
+        assert status == 0, out
+
+
+def test_approvals_accept_a_corrected_entry_on_the_review_of_the_pull_request_that_corrects_it_and_on_no_other(tmp_path):
+    first, corrected = exc_yaml(URL_HERE), exc_yaml(URL_HERE, "the corrected reason")
+    # the correcting pull request: the base holds the entry as first approved, the reviewed commit the corrected one
+    status, out = approvals(tmp_path, {EXC_FILE: corrected}, answers("o/app", 5, 50, EXC_FILE, corrected, before=first))
+    assert status == 0, out
+    # a pull request that changes the file but leaves this entry as its base had it approves nothing about it
+    status, out = approvals(tmp_path, {EXC_FILE: corrected}, answers("o/app", 5, 50, EXC_FILE, corrected, before=corrected))
+    assert status == 1 and "does not add or change this entry: its base already holds it" in out
+    # the correction still needs its own review: the first one saw another reason
+    status, out = approvals(tmp_path, {EXC_FILE: corrected}, answers("o/app", 5, 50, EXC_FILE, first))
+    assert status == 1 and "the reviewed commit has no entry" in out
+
+
+def test_approvals_refuse_an_entry_when_the_pull_request_or_its_base_cannot_be_read(tmp_path):
+    files = {EXC_FILE: exc_yaml(URL_HERE)}
+    state = answers("o/app", 5, 50, EXC_FILE, exc_yaml(URL_HERE))
+    no_pull = {k: v for k, v in state.items() if k != "repos/o/app/pulls/5"}
+    status, out = approvals(tmp_path, files, no_pull)
+    assert status == 1 and "the base of pull request #5 could not be read" in out
+    no_change = {**state, "repos/o/app/pulls/5/files?per_page=100": [{"filename": "src/x.ts"}]}
+    status, out = approvals(tmp_path, files, no_change)
+    assert status == 1 and f"pull request #5 does not change {EXC_FILE}" in out
+    import base64
+    unreadable = {**state, "repos/o/app/contents/e2e/parity-exceptions.yaml?ref=ba5e": {"content": base64.b64encode(b"exceptions: [\n").decode()}}
+    status, out = approvals(tmp_path, files, unreadable)
+    assert status == 1 and "could not be read at the base of pull request #5" in out
+
+
 def test_approvals_accept_a_pending_allowance_approved_by_the_reviewer_on_a_pull_request_of_this_repository_that_adds_it(tmp_path):
     status, out = approvals(tmp_path, {PEND_FILE: pend_yaml(URL_HERE)}, answers("o/app", 5, 50, PEND_FILE, pend_yaml(URL_HERE)))
     assert status == 0, out
@@ -804,8 +905,10 @@ def test_approvals_refuse_a_pending_allowance_that_is_not_the_reviewers_approval
     assert approvals(tmp_path, files, answers("o/app", 5, 50, PEND_FILE, pend_yaml(URL_HERE), login=AGENT))[0] == 1
     # no review URL
     assert approvals(tmp_path, {PEND_FILE: pend_yaml("pending")}, {})[0] == 1
-    # the reviewed pull request does not add it
+    # the reviewed commit does not carry it
     assert approvals(tmp_path, files, answers("o/app", 5, 50, PEND_FILE, "pending: []\n"))[0] == 1
+    # the reviewed pull request does not add it: its base already holds it
+    assert approvals(tmp_path, files, answers("o/app", 5, 50, PEND_FILE, pend_yaml(URL_HERE), before=pend_yaml("pending")))[0] == 1
     # its reason changed after the review
     assert approvals(tmp_path, {PEND_FILE: pend_yaml(URL_HERE, "another reason")}, answers("o/app", 5, 50, PEND_FILE, pend_yaml(URL_HERE)))[0] == 1
 

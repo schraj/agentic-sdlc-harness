@@ -16,15 +16,20 @@ Versions 1 to 3 are not published; `brief.md` is version 5.
 | The second classifier runs on a model the operator names, and does not see the first classes. A disagreement between the classifiers about data, permissions, what is stored or sent, or structure goes to the owner's table whichever class won | The second classifier ran on the builder's own model and agreed with it on 257 of 284 rows. Run again on a stronger model it differed on 55, the builder's doubt rule kept its own class on 52, and the operator sided with the stronger model on the largest group. On the blind sample the stronger model matched his first marks on 16 of 20, the builder's final class on 14 |
 | Every change to the wording of a commitment after the owner's approval is listed for him at the owner-decisions round, whatever class the reviewer gave it | A closing reviewer: a commitment gained an exemption after approval; the reviewer classed it `same`, so by the rule it never reached the owner |
 | Not changed: with the tiers on, a pull request still runs its tier before the merge and the whole suite after it | A closing reviewer found that a source-only pull request ran seven smoke tests before merging. The operator's decision: that is what a tier is, and a small application must exercise the same pipeline a large one needs |
+| A merge that only brings a branch up to date needs no design-change entry: the check accepts a merge whose design files are exactly git's own three-way merge, with nothing written or dropped by hand. A heading names in backticks only the commits the entry logs | The builder logged two merges of `main` that changed no design text, each costing a reviewer round and a CI run; one entry then failed because its heading mentioned another commit |
+| `main` is protected as soon as the merge gate's workflow is on it: the operator's script watches for it beside each session | The builder's request for the protection waited for hours, until the operator ran the command by hand |
+| Exception approvals are compared as parsed entries against the pull request's base, not as lines of the diff. A corrected entry is approved on the pull request that corrects it | An entry with an escaped quote never matched, and a correction to an approved entry could not be approved at all |
+| Label events reach the merge gate through the trigger workflow, not `pull_request_target` | Every `pull_request_target` run of the gate failed at startup: GitHub refuses that event on public repositories by default |
+| Stage 12 says the re-check is the operator's to start and may follow the close. The time records gain `operator_wait_min`. Stage 14 says when a story or a bug item closes, and that the operator may squash the hand-merged pull request | The builder's feedback: no re-check arrived and nothing said whether to wait; about 95 minutes of waiting on the operator went under "other"; it decided the closing rule itself |
 
-## The merge rule is judged on GitHub (8 December 2026), used in one run
+## The merge rule is judged on GitHub (8 December 2026), used in run 6
 
 | Change | Evidence |
 |---|---|
 | What decides a merge is the commit status `merge-gate`, set on GitHub by the shipped workflow from the default branch's copy of the rule; `main` requires it. The command the builder runs by hand reports the same rule and decides nothing. "Branch protection is not set" is gone | In the last run the builder wrote the merge check itself and ran it itself before each merge. A review of the port shipped afterwards found its lists of required checks and gate paths, and the reviewer's logins, settable by whoever runs it: the party it is meant to hold |
 | The reviewer's logins are read from a repository secret before the variable | The builder's App can set repository variables; it cannot change secrets |
 
-## Legacy is evidence, not the specification: version 5 (7 December 2026), not yet used in a run
+## Legacy is evidence, not the specification: version 5 (7 December 2026), used in run 6
 
 | Change | Evidence |
 |---|---|
@@ -36,31 +41,31 @@ Versions 1 to 3 are not published; `brief.md` is version 5.
 | Accessibility joins the floor, with an automated scan in CI; "accessibility as legacy has it" is gone | The operator's decision: it is accepted practice, and cheap for an agent, so it is not deferred. A convention without a check is a wish |
 | The design says which page decisions are cheap to change later; the run ends with `docs/polishing-backlog.md` | The operator's priority: getting the architecture right matters most, and page behavior is cheap to adjust afterwards with the application in front of him |
 
-## The second reviewer is taken out (7 December 2026), not yet used in a run
+## The second reviewer is taken out (7 December 2026), used in run 6
 
 | Change | Evidence |
 |---|---|
 | The brief no longer asks for a second reviewer from another model family: no second attack on the design, no second audit, no second class on a design change, no second newcomer test, no per-stage files for it. One reviewer, a subagent that wrote none of what it reviews, does each. The operator's closing reviews run the second family only with `SECOND_REVIEWER=yes` (off by default) | A whole run in which the second reviewer was unavailable from the first hour: the agent still prepared its prompts and marker files at every stage, and said so in its feedback. The operator's decision: get the process efficient with one model first; a second model is a separate improvement to add back later. The earlier text is in this file's history |
 
-## Legacy file extensions are never kept in addresses (6 December 2026), not yet used in a run
+## Legacy file extensions are never kept in addresses (6 December 2026), used in run 6
 
 | Change | Evidence |
 |---|---|
 | The new application's addresses never carry the legacy technology's file extensions; an approved change, not a question | The operator's experience at two design gates on two applications: each agent kept the extensions as observable behaviour or asked, and each time he had them removed |
 
-## The walkthrough is prepared for the person who does it (6 December 2026), not yet used in a run
+## The walkthrough is prepared for the person who does it (6 December 2026), used in run 6
 
 | Change | Evidence |
 |---|---|
 | The briefing tells the operator to choose the walkthrough password; no sign-in file in the agent's working area. Where the walkthrough uses a legacy copy the agent started, the briefing says so and gives the commands as the operator must type them | The operator's experience at a briefing gate: the earlier wording had the agent put the sign-ins in a file the operator could not read, and the briefing sent him to "your clone" while the agent's own copy held the ports |
 
-## Time recorded per work item (6 December 2026), not yet used in a run
+## Time recorded per work item (6 December 2026), used in run 6
 
 | Change | Evidence |
 |---|---|
 | Each merged work item gets a row in `docs/item-times.tsv` (building, waiting on CI, review, comparison with legacy, other), and each other stage a row in `docs/stage-times.tsv`; the final report totals them. A record, not a budget | A run took about 38 minutes a story for about 100 lines each, and nothing recorded where the minutes went, so nobody could say which part to shorten |
 
-## From the agent's feedback and the re-check of a fix round (6 December 2026), not yet used in a run
+## From the agent's feedback and the re-check of a fix round (6 December 2026), used in run 6
 
 | Change | Evidence |
 |---|---|
@@ -72,21 +77,21 @@ Versions 1 to 3 are not published; `brief.md` is version 5.
 | What is regenerated after the last code change follows the residue pull request in a documents-only pull request | The agent's feedback: two steps each claimed to be last |
 | Astra is spent first on the design attack, then on the audit of the part; Codex is given no standing input | The agent's feedback: Astra's usage ran out before the later stages, and Codex waited for input until given none |
 
-## The reviewer can have its own identity (6 December 2026), not yet used in a run
+## The reviewer can have its own identity (6 December 2026), used in run 6
 
 | Change | Evidence |
 |---|---|
 | A sentence on the reviewer's identity, filled by the operator's settings: with a second GitHub App, the reviewer subagent posts through `gh-reviewer` under its own login, `REVIEWER_LOGINS` names it, and the main session never uses it; without one, the earlier arrangement is stated | Closing reviews of a run found that an approval written by the builder's own login passed the approval check, and the agent's feedback named the single shared identity as the cause. Both identities run as one operating-system user, so this makes approvals attributable and countable; it does not prevent misuse |
 | A pull request that changes a gate needs an approving review under the reviewer's identity where the run has one | The same |
 
-## Numbered statements at the level of behaviour (6 December 2026), not yet used in a run
+## Numbered statements at the level of behaviour (6 December 2026), used in run 6
 
 | Change | Evidence |
 |---|---|
 | A numbered statement gives the behaviour protected and every condition, order or limit a reviewer would attack; it names no test title, file, function or library call, and cites a decision record's figure instead of repeating it. It says only what kind of check will hold it; the trace names the tests | The agent's own feedback after a run: statements that named test titles and limits turned each later refinement into a logged design change (135 entries, each classed by two reviewers). The line is drawn narrower than the agent proposed, so the statement still carries what the operator needs to judge the design; whether it does is to be judged at the next design gate |
 | A change to a test, file or function that leaves every statement and record true as written is not a design change | The same |
 
-## The legacy application is not always a VM (5 December 2026), not yet used in a run
+## The legacy application is not always a VM (5 December 2026), used in run 6
 
 | Change | Evidence |
 |---|---|
@@ -94,13 +99,13 @@ Versions 1 to 3 are not published; `brief.md` is version 5.
 | What the interactive legacy instance is and how it is reset moved to the profile (`LEGACY_INSTANCE`, `LEGACY_RESET`); the example profile holds the earlier text word for word | The earlier sentences ("the operator resets it", "you cannot reset, restart or log into it", "open an `operator-request`") are false when the builder runs legacy in its own container |
 | The application repository's visibility is stated (`{{APP_VISIBILITY}}`, from the operator's settings), with one sentence on what must not go into a public repository; the legacy repository is no longer called private | Operator's decision to make run repositories public so that hosted CI is free; "both private" was no longer always true |
 
-## The second reviewer is skipped when unavailable (5 December 2026), not yet used in a run
+## The second reviewer is skipped when unavailable (5 December 2026), used in run 6
 
 | Change | Evidence |
 |---|---|
 | When the second reviewer's CLI is at a usage limit, missing, not signed in or failing, the builder records it and goes on with one reviewer; it no longer retries before the gate, and no longer treats another failure as a broken environment | Run 4: the second reviewer's subscription limit is low; the builder set a one-hour timer for the limit to reset before a retry. Operator's decision: while the runs are for improving the process, a missing second reviewer must not cost time |
 
-## CI tiers and a pipeline fast from the first commit (4 December 2026), not yet used in a run
+## CI tiers and a pipeline fast from the first commit (4 December 2026), used in run 6
 
 Added to version 4 after run 4's first figures and a speed-up of a finished whole-application suite. The text is
 in `brief.md` ("CI tiers", "CI cost", stages 6, 9 and 14) and in the `ci-pipeline` skill and its templates.

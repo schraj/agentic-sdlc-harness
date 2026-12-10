@@ -257,8 +257,9 @@ protect_main() { # require the status `merge-gate` on main, once the workflow th
   # Not run from this repository as-is. The protection cannot be set at setup: the first commit goes straight to main
   # and the document pull requests before the pipeline have no workflow to set the status, so a protected main would
   # refuse them all. It is set here, with the operator's login (the builder's App cannot change branch protection),
-  # at the first session start after merge-gate.yml has reached main, and by `./build.sh protect RUN` at any time.
-  # Until then the builder reads the status itself, as the brief says.
+  # as soon as merge-gate.yml has reached main: a watch beside each session looks for it (protect_main_when_ready),
+  # each session start looks again, and `./build.sh protect RUN` does it at any time. Until then the builder reads the
+  # status itself, as the brief says.
   local app="$APP" have
   ghu api "repos/$app/contents/.github/workflows/merge-gate.yml?ref=main" >/dev/null 2>&1 || { echo "   main is not protected yet: merge-gate.yml is not on main"; return 0; }
   have=$(ghu api "repos/$app/branches/main/protection/required_status_checks" --jq '.contexts | join(",")' 2>/dev/null) || have=""
@@ -272,17 +273,36 @@ protect_main() { # require the status `merge-gate` on main, once the workflow th
     || echo "   WARNING: could not protect main in $app; run ./build.sh protect $RUN, or set it by hand (required status: merge-gate)"
 }
 
+protect_main_when_ready() { # beside a session: protect main once merge-gate.yml is on it, then stop looking
+  # The pipeline reaches main in the middle of a long session, and the builder then asks for the protection; with only
+  # the look at session start, that request waited until the next gate. This uses the operator's gh login, as
+  # protect_main does, and needs no password. It says nothing until it has protected main or failed to.
+  local out nap=""
+  trap '[ -z "$nap" ] || kill "$nap" 2>/dev/null; exit 0' TERM   # run in a subshell (`&`): the trap is its own
+  while :; do
+    out=$(protect_main 2>&1) || true
+    case "$out" in
+      *"is not on main"*) sleep "${PROTECT_POLL_SECONDS:-300}" & nap=$!; wait "$nap" || true; nap="";;
+      *"already requires"*) return 0;;
+      *) echo "$(now)  $out"; return 0;;
+    esac
+  done
+}
+
 run_session() { # MODE(first|resume) MESSAGE ; sets SESSION, KIND, DETAIL
   local mode="$1" msg="$2"
   [ "$mode" = first ] || protect_main || true
   SESSION="$(next_session)"; mkdir -p "$LOGS"
   echo "$(now)  session $SESSION ($mode) started; stream in $LOGS/session-$SESSION.jsonl"
+  local guard=""
+  if [ -z "$DRY" ]; then protect_main_when_ready & guard=$!; fi
   # Passwordless if the sudoers rule from setup is in place; otherwise sudo asks. No -i here: with -i sudo runs
   # the arm user's shell, which the rule (NOPASSWD: $LAUNCH *) does not match, so every session asked for the
   # password. The launch script puts itself in a login shell instead.
   printf '%s' "$msg" | { sudo -n -u "$ARM_USER" -H "$LAUNCH" "$RUN" "$mode" 2>"$LOGS/session-$SESSION.stderr" \
       || { grep -q 'password is required' "$LOGS/session-$SESSION.stderr" 2>/dev/null && printf '%s' "$msg" | sudo -u "$ARM_USER" -H "$LAUNCH" "$RUN" "$mode" 2>"$LOGS/session-$SESSION.stderr"; } \
       || true; } > "$LOGS/session-$SESSION.jsonl"
+  if [ -n "$guard" ]; then kill "$guard" 2>/dev/null || true; wait "$guard" 2>/dev/null || true; fi
   IFS=$'\t' read -r KIND DETAIL < <(classify "$LOGS/session-$SESSION.jsonl" "$LOGS/session-$SESSION.stderr") || true
   if declare -F classify_local >/dev/null; then   # local.sh may know endings this script does not
     local alt; alt=$(classify_local "$LOGS/session-$SESSION.jsonl" "$LOGS/session-$SESSION.stderr") || alt=""

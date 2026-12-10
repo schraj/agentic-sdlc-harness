@@ -152,7 +152,8 @@ def test_both_variants_carry_the_two_modes_the_alarm_and_the_one_e2e_check(tmp_p
         trigger = (repo / ".github/workflows/merge-gate-trigger.yml").read_text()
         assert "__" not in gate.replace("__PROCESS", "") and "__" not in trigger.replace("__PROCESS", ""), variant
         assert "node ci/merge-check.mjs --all-open --status" in gate and 'MERGE_GATE: "1"' in gate
-        assert "workflows: [ci, merge-gate-trigger]" in gate and "pull_request_target:" in gate
+        assert "workflows: [ci, merge-gate-trigger]" in gate and "pull_request_target" not in gate.split("\non:")[1]
+        assert "types: [labeled, unlabeled]" in trigger
         assert "\n  pull_request:" not in gate and "pull_request_review" not in gate.split("\non:\n")[1], variant
         assert "ref: \"${{ github.event.repository.default_branch }}\"" in gate and "statuses: write" in gate
         assert "REVIEWER_LOGINS: ${{ secrets.REVIEWER_LOGINS }}" in gate and "vars.REVIEWER_LOGINS" not in gate

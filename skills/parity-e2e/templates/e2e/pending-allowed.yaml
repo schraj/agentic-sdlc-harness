@@ -5,6 +5,6 @@
 #   test:     the full title
 #   reason:   why it waits, and for what (the item or decision)
 #   approval: the URL of the reviewer's approving pull-request review in this repository. CI checks that the review
-#             exists, is APPROVED, is by a login in REVIEWER_LOGINS, is on a pull request that adds the entry, and that
+#             exists, is APPROVED, is by a login in REVIEWER_LOGINS, is on a pull request that adds or changes the entry, and that
 #             the reviewed commit carries the entry with the same test and reason (ci/check-exception-approvals.py).
 pending: []

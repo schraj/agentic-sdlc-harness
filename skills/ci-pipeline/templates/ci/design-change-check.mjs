@@ -25,7 +25,9 @@
 // Where the design lives, when not at the brief's paths (env): DESIGN_PATHS (comma-separated files and folders; default
 // docs/system-design.md,docs/decisions) and DESIGN_LOG (default docs/design-changes.md).
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const arg = (n, d) => { const i = process.argv.indexOf(n); return i >= 0 ? process.argv[i + 1] : d; };
 const base = arg('--base'), head = arg('--head', 'HEAD');
@@ -35,12 +37,27 @@ const paths = (process.env.DESIGN_PATHS ?? '').split(',').map((s) => s.trim()).f
 const DESIGN = paths.length ? paths : ['docs/system-design.md', 'docs/decisions'];
 const DESIGN_LOG = (process.env.DESIGN_LOG ?? '').trim() || 'docs/design-changes.md';
 
-// A merge commit is not a design change of its own only when, for every design file it changes, it took one side's
-// change cleanly: with B the merge base of its two parents P1 and P2 and M the result, M equals P2 while P1 equals B,
-// or M equals P1 while P2 equals B, or all three agree. Such a merge only brings in changes made, and logged, on that
-// line. Any other merge (a conflict resolved by hand, a side's change dropped as `-s ours` does, more than two
-// parents) changes the design itself and needs its own entry.
+// A merge commit is not a design change of its own only when every design file it changes is what git's own
+// three-way merge makes of the two lines, with nothing written or dropped by hand. With B the merge base of its two
+// parents P1 and P2 and M the result, that is: M equals P2 while P1 equals B, or M equals P1 while P2 equals B, or all
+// three agree, or M is byte for byte the output of `git merge-file` on P1, B and P2 with no conflict. The last case
+// covers a line brought up to date when both lines changed different parts of one file, and a line that already
+// holds the other's change under another commit (the base branch squashed a pull request this line was built on).
+// Such a merge only brings in changes made, and logged, on their own lines. Any other merge (a conflict resolved by
+// hand, a side's change dropped as `-s ours` does, wording added in the merge commit, more than two parents) changes
+// the design itself and needs its own entry.
 const blob = (rev, file) => { try { return git('rev-parse', `${rev}:${file}`).trim(); } catch { return null; } };
+/** Whether blob `m` is exactly git's automatic merge of blobs `x` and `y` over `base`, made without a conflict. */
+function isCleanMerge(m, x, y, base) {
+  if (!m || !x || !y || !base) return false;               // a file added or removed on one side is not judged here
+  const dir = mkdtempSync(join(tmpdir(), 'design-merge-'));
+  try {
+    const file = (name, oid) => { const f = join(dir, name); writeFileSync(f, execFileSync('git', ['cat-file', 'blob', oid])); return f; };
+    const merged = execFileSync('git', ['merge-file', '-p', file('ours', x), file('base', base), file('theirs', y)], { stdio: ['ignore', 'pipe', 'ignore'] });
+    return merged.equals(execFileSync('git', ['cat-file', 'blob', m]));
+  } catch { return false; }                                 // a conflict (exit above 0), or a file git will not merge
+  finally { rmSync(dir, { recursive: true, force: true }); }
+}
 function onlyBringsIn(sha) {
   const parents = git('log', '-1', '--format=%P', sha).trim().split(' ').filter(Boolean);
   if (parents.length !== 2) return false;
@@ -49,7 +66,7 @@ function onlyBringsIn(sha) {
   const files = new Set([p1, p2, b].flatMap((r) => git('diff', '--name-only', r, sha, '--', ...DESIGN).split('\n').filter(Boolean)));
   return [...files].every((f) => {
     const [m, x, y, base] = [blob(sha, f), blob(p1, f), blob(p2, f), blob(b, f)];
-    return (m === y && x === base) || (m === x && y === base) || (m === x && x === y);
+    return (m === y && x === base) || (m === x && y === base) || (m === x && x === y) || isCleanMerge(m, x, y, base);
   });
 }
 // git log with a path hides a merge that matches its first parent there (a side's change dropped), so every merge in
