@@ -946,45 +946,33 @@ SOURCE_CHECKS = "backend,frontend,lint,e2e,parity,design-changes"   # a pipeline
 
 def mc(code: str, **env):
     """Run a snippet that imports merge-check.mjs under the given settings and prints one JSON value."""
-    names = "REQUIRED_CHECKS, besideGates, changesSuite, checkRunProblems, currentCheckRuns, gateStatus, isGate, needsReviewerApproval, whatNeedsReview"
+    names = "REQUIRED_CHECKS, besideGates, changesSuite, checkRunProblems, currentCheckRuns, gateStatus, isGate, needsReviewerApproval"
     r = subprocess.run(["node", "--input-type=module", "-e", f"import {{ {names} }} from {json.dumps((CI / 'merge-check.mjs').as_uri())};\n{code}"],
                        capture_output=True, text=True, env=gate_env(**env))
     assert r.returncode == 0, r.stderr
     return json.loads(r.stdout)
 
 
-def test_merge_check_asks_for_the_reviewers_approval_on_what_could_weaken_the_checks():
-    added = lambda f: json.dumps({"filename": f, "status": "added"})
-    assert mc(f"""console.log(JSON.stringify([
+def test_merge_check_asks_for_the_reviewers_approval_on_everything_but_documents():
+    assert mc("""console.log(JSON.stringify([
       needsReviewerApproval(['e2e/pending-allowed.yaml', 'e2e/specs/F-03.01-orders.spec.ts']),
       needsReviewerApproval(['e2e/parity-exceptions.yaml']),
       needsReviewerApproval(['ci/design-change-check.mjs']),
-      // the wiring, changed or new: what chooses and runs the tests
-      needsReviewerApproval(['package.json']), needsReviewerApproval(['vitest.config.ts']), needsReviewerApproval(['web/jest.config.mjs']),
-      needsReviewerApproval(['eslint.config.js']), needsReviewerApproval(['playwright.config.ts']), needsReviewerApproval(['e2e/drivers/new.ts']),
-      needsReviewerApproval([{added('playwright.smoke.config.ts')}]), needsReviewerApproval([{added('e2e/fixtures.ts')}]),
-      // a test that exists, changed, removed or renamed (a file with no status is taken as changed)
       needsReviewerApproval(['app/routes/home.tsx', 'e2e/specs/F-03.01-orders.spec.ts']),
-      needsReviewerApproval(['test/unit/orders.test.ts']), needsReviewerApproval(['src/orders.test.ts']),
-      needsReviewerApproval([{{filename: 'test/unit/orders.test.ts', status: 'removed'}}]),
-      needsReviewerApproval([{{filename: 'src/notes.ts', status: 'renamed', previous_filename: 'test/unit/orders.test.ts'}}]),
-      // not: a new test, application code, documents
-      needsReviewerApproval([{added('test/unit/orders.test.ts')}, {added('e2e/specs/F-03.01-orders.spec.ts')}, 'src/orders.ts']),
-      needsReviewerApproval(['src/orders.ts', 'README.md', 'db/migrations/0002.ts', 'package-lock.json']),
-      needsReviewerApproval(['docs/system-design.md', 'AGENTS.md', 'CLAUDE.md', 'FINAL-REPORT.md']),
-      needsReviewerApproval([])]));""") == [True] * 16 + [False] * 4
-    assert mc("""console.log(JSON.stringify(whatNeedsReview(['ci/x.mjs', 'e2e/parity-exceptions.yaml', 'package.json', 'test/a.test.ts', 'src/a.ts',
-      {filename: 'src/b.ts', status: 'renamed', previous_filename: 'tests/b_test.py'}])));""") == \
-        ["ci/x.mjs (a gate)", "e2e/parity-exceptions.yaml (a reviewed list)", "package.json (the test wiring)",
-         "test/a.test.ts (a test that exists)", "tests/b_test.py (renamed)"]
+      needsReviewerApproval(['test/unit/orders.test.ts']), needsReviewerApproval(['vitest.config.ts']),
+      needsReviewerApproval(['package.json']), needsReviewerApproval(['README.md']),
+      needsReviewerApproval(['docs/system-design.md', 'src/orders.ts']),
+      needsReviewerApproval(['docs/system-design.md', 'docs/decisions/DR-01.md', 'AGENTS.md', 'CLAUDE.md', 'FINAL-REPORT.md']),
+      needsReviewerApproval(['documents/x.md']), needsReviewerApproval(['web/AGENTS.md']),
+      needsReviewerApproval([])]));""") == [True, True, True, True, True, True, True, True, True, False, True, True, False]
 
 
-def test_merge_check_wiring_and_test_paths_are_the_settings_by_hand():
-    code = """console.log(JSON.stringify([needsReviewerApproval(['Makefile']), needsReviewerApproval(['spec/x_spec.rb']),
-      needsReviewerApproval([{filename: 'spec/y_spec.rb', status: 'added'}]), needsReviewerApproval(['test/x.rb']), needsReviewerApproval(['package.json'])]));"""
-    assert mc(code, TEST_WIRING="Makefile", TEST_PATHS="spec/") == [True, True, False, False, False]
-    assert mc(code) == [False, False, False, True, True]
-    assert mc(code, MERGE_GATE="1", TEST_WIRING="Makefile", TEST_PATHS="spec/") == [False, False, False, True, True]     # on GitHub the settings are not read
+def test_merge_check_documents_are_the_setting_by_hand_and_a_reviewed_list_among_them_still_needs_the_review():
+    code = """console.log(JSON.stringify([needsReviewerApproval(['notes/x.md']), needsReviewerApproval(['docs/x.md']),
+      needsReviewerApproval(['notes/exceptions.yaml']), needsReviewerApproval(['src/x.ts'])]));"""
+    assert mc(code, UNREVIEWED_PATHS="notes/", REVIEWED_LISTS="notes/exceptions.yaml") == [False, True, True, True]
+    assert mc(code) == [True, False, True, True]
+    assert mc(code, MERGE_GATE="1", UNREVIEWED_PATHS="notes/, src/") == [True, False, True, True]     # on GitHub the setting is not read
 
 
 def test_merge_check_lets_a_gate_change_carry_its_tests_wiring_and_the_contract_directory_and_nothing_else():
@@ -1008,14 +996,14 @@ def test_merge_check_paths_follow_the_settings():
       needsReviewerApproval(['web/e2e/pending-allowed.yaml']), needsReviewerApproval(['e2e/pending-allowed.yaml']),
       isGate('web/e2e/lint/rules.mjs'), isGate('e2e/lint/rules.mjs'), changesSuite(['web/e2e/specs/a.spec.ts']),
       changesSuite(['web/playwright.config.ts']), changesSuite(['e2e/specs/a.spec.ts'])]));"""
-    assert mc(code, E2E_DIR="web") == [True, False, True, False, True, True, False]     # the lists are where the suite lives
+    assert mc(code, E2E_DIR="web") == [True, True, True, False, True, True, False]      # either list is reviewed: neither is a document
     assert mc(code, E2E_DIR="./web/") == mc(code, E2E_DIR="web")
-    assert mc(code) == [False, True, False, True, False, False, True]
+    assert mc(code) == [True, True, False, True, False, False, True]
     code = """console.log(JSON.stringify([isGate('pipeline/x.sh'), isGate('ci/x.sh'), isGate('Makefile'), isGate('Makefile.inc'),
       needsReviewerApproval(['docs/lists/exceptions.yaml']), needsReviewerApproval(['docs/e2e/parity-exceptions.yaml']),
       besideGates(['pipeline/x.sh', 'spec/x_spec.rb', 'test/x.test.ts'])]));"""
     assert mc(code, GATE_PATHS="pipeline/, Makefile", REVIEWED_LISTS="docs/lists/exceptions.yaml", GATE_COMPANIONS="spec/") == \
-        [True, False, True, False, True, False, ["test/x.test.ts"]]     # the default list is no longer one once the setting names another
+        [True, False, True, False, True, False, ["test/x.test.ts"]]
 
 
 def test_merge_check_requires_the_checks_the_templates_run_on_every_pull_request_or_the_ones_the_setting_names():
@@ -1133,7 +1121,7 @@ def merge_state(files, checks=None, legacy="skipped", labels=(), reviews=None, s
         runs.append({"name": name, "id": 90, "status": "completed", "conclusion": legacy, "check_suite": {"id": 100}})
     api = {
         "repos/o/r/pulls/7": {"head": {"sha": HEAD_SHA}, "base": {"sha": BASE_SHA}, "labels": [{"name": l} for l in labels]},
-        "repos/o/r/pulls/7/files?per_page=100": [f if isinstance(f, dict) else {"filename": f} for f in files],
+        "repos/o/r/pulls/7/files?per_page=100": [{"filename": f} for f in files],
         f"repos/o/r/commits/{HEAD_SHA}/check-runs?per_page=100": {"check_runs": runs},
         f"repos/o/r/actions/runs?head_sha={HEAD_SHA}&per_page=100": {"workflow_runs": [{"id": 10, "workflow_id": 7, "check_suite_id": 100}]},
         "repos/o/r/actions/workflows/ci.yml/runs?event=schedule&branch=main&status=completed&per_page=20": {"workflow_runs": list(scheduled)},
@@ -1198,27 +1186,21 @@ def test_merge_check_command_asks_for_the_legacy_job_when_the_suite_changes_or_o
     assert merge_check(merge_state(code, legacy="success"), LEGACY_EVERY_PR="on")[0] == 0
 
 
-def test_merge_check_command_holds_what_could_weaken_the_checks_to_the_reviewers_approval_on_the_head(merge_check):
+def test_merge_check_command_holds_every_change_but_documents_to_the_reviewers_approval_on_the_head(merge_check):
     approved = APPROVED_ON_HEAD
-    refusal = f"and has no APPROVED review on {HEAD_SHA[:7]} by {REVIEWER}"
-    changed = lambda f: {"filename": f, "status": "modified"}
-    # a test that exists, the tests' settings, the wiring: none merges on green checks only, with or without code beside it
-    for files, why in (([changed("test/unit/orders.test.ts")], "test/unit/orders.test.ts (a test that exists)"),
-                       ([changed("vitest.config.ts")], "vitest.config.ts (the test wiring)"),
-                       ([changed("package.json"), changed("src/orders.ts")], "package.json (the test wiring)"),
-                       ([{"filename": "test/unit/orders.test.ts", "status": "removed"}, changed("src/orders.ts")], "test/unit/orders.test.ts (a test that exists)")):
+    refusal = f"the pull request changes more than documents and has no APPROVED review on {HEAD_SHA[:7]} by {REVIEWER}"
+    # source, a test alone, the tests' configuration alone, the wiring alone: none merges on green checks only
+    for files in (["src/orders.ts"], ["test/unit/orders.test.ts"], ["vitest.config.ts"], ["package.json"], ["docs/x.md", "src/orders.ts"]):
         status, out = merge_check(merge_state(files, reviews=()))
-        assert status == 1 and f"the pull request changes {why} {refusal}" in out, files
+        assert status == 1 and refusal in out, files
         assert merge_check(merge_state(files, reviews=[approved]))[0] == 0, files
     # only a review that approves, by the reviewer, on the head commit: a new commit needs a new one
     for review in ({**approved, "commit_id": "c" * 40}, {**approved, "state": "COMMENTED"}, {**approved, "user": {"login": AGENT}}):
-        status, out = merge_check(merge_state([changed("vitest.config.ts")], reviews=[review]))
+        status, out = merge_check(merge_state(["src/orders.ts"], reviews=[review]))
         assert status == 1 and refusal in out, review
-    # application code with its new tests, and documents, need no review here
-    work_item = [changed("src/orders.ts"), {"filename": "test/unit/orders.test.ts", "status": "added"}, {"filename": "docs/x.md", "status": "added"}]
-    for files in (work_item, ["docs/system-design.md", "docs/decisions/DR-01.md", "AGENTS.md", "CLAUDE.md", "FINAL-REPORT.md"]):
-        status, out = merge_check(merge_state(files, reviews=()))
-        assert status == 0 and "every rule holds" in out, out
+    # documents alone need no review
+    status, out = merge_check(merge_state(["docs/system-design.md", "docs/decisions/DR-01.md", "AGENTS.md", "CLAUDE.md", "FINAL-REPORT.md"], reviews=()))
+    assert status == 0 and "every rule holds" in out, out
 
 
 def test_merge_check_command_holds_a_gate_change_to_the_reviewers_approval_on_the_head_and_to_nothing_else(merge_check):
@@ -1272,7 +1254,7 @@ def test_merge_check_on_github_takes_its_lists_from_the_script_whatever_the_envi
     code = """console.log(JSON.stringify([REQUIRED_CHECKS, isGate('ci/x.sh'), isGate('pipeline/x.sh'),
       needsReviewerApproval(['e2e/parity-exceptions.yaml']), besideGates(['ci/x.sh', 'src/x.ts'])]));"""
     loosened = {"REQUIRED_CHECKS": "backend", "GATE_PATHS": "pipeline/", "REVIEWED_LISTS": "lists/none.yaml", "GATE_COMPANIONS": "src/",
-                "TEST_WIRING": "none.json", "TEST_PATHS": "none/"}
+                "UNREVIEWED_PATHS": "e2e/"}
     assert mc(code, **loosened) == [["backend"], False, True, False, ["ci/x.sh"]]                                # by hand: the settings are read
     assert mc(code, MERGE_GATE="1", **loosened) == \
         [["backend", "frontend", "e2e", "evidence-gate", "design-changes"], True, False, True, ["src/x.ts"]]     # on GitHub: they are not

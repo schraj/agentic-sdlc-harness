@@ -555,7 +555,7 @@ do_setup() {
   # The variable stays so that the builder can read who the reviewer is, and for a run of the merge check by hand.
   # Not run from this repository as-is.
   [ -z "$REVIEWER_APP_LOGIN" ] || x ghu secret set REVIEWER_LOGINS -R "$APP" -b "$REVIEWER_APP_LOGIN"
-  [ -n "$REVIEWER_APP_LOGIN" ] || echo "   WARNING: no REVIEWER_APP_LOGIN, so no login's approval counts: the merge gate will refuse every change to a gate, an exception, a pending allowance, the test wiring or an existing test"
+  [ -n "$REVIEWER_APP_LOGIN" ] || echo "   WARNING: no REVIEWER_APP_LOGIN, so no login's approval counts: the merge gate will refuse every pull request that changes more than documents"
   for r in "$APP" "$NOTES"; do
     x ghu variable set AGENT_LOGINS  -R "$r" -b "$AGENT_APP_LOGIN"
     x ghu variable set PARITY_RUNNER -R "$r" -b "$PARITY_RUNNER"
