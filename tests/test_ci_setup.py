@@ -262,6 +262,42 @@ def test_both_templates_raise_the_alarm_on_any_failed_job_on_main():
         assert red in cond and f"SUITE: ${{{{ {red} && 'failure' || 'success' }}}}" in alarm, name
 
 
+def github_if(cond: str, *, event="push", ref="refs/heads/main", tiers="on", results=None, outputs=None, cancelled=False):
+    """Evaluate a job's `if:` (the subset the templates use) for one run: the results and outputs of the jobs it needs."""
+    import json as _json
+    results = results or {}
+    outputs = outputs or {}
+    expr = cond.strip().removeprefix("${{").removesuffix("}}")
+    for a, b in ((r"needs\.\*\.result", "ALL"), (r"needs\.([\w-]+)\.outputs\.([\w-]+)", r"OUT('\1', '\2')"),
+                 (r"needs\.([\w-]+)\.result", r"RES('\1')"), (r"vars\.(\w+)", r"VAR('\1')"),
+                 (r"github\.event\.repository\.default_branch", "'main'"), (r"github\.event_name", "EVENT"), (r"github\.ref\b", "REF"),
+                 (r"&&", " and "), (r"\|\|", " or "), (r"!(?!=)", " not "), (r"\bfromJSON\(", "_json.loads("), (r"\bformat\(", "FMT(")):
+        expr = re.sub(a, b, expr)
+    env = {"ALL": list(results.values()), "OUT": lambda j, k: outputs.get(j, {}).get(k, ""), "RES": lambda j: results.get(j, ""),
+           "VAR": lambda k: tiers if k == "E2E_TIERS" else "", "EVENT": event, "REF": ref, "_json": _json,
+           "FMT": lambda f, *a: f.format(*a), "contains": lambda a, b: b in a, "cancelled": lambda: cancelled}
+    return eval(expr, env)
+
+
+def test_both_templates_raise_the_alarm_when_the_plan_job_itself_fails_on_main():
+    needs = ("checks", "backend", "frontend", "e2e-full", "parity-legacy", "parity")
+    plan_failed = {j: ("failure" if j == "checks" else "skipped") for j in needs}
+    green = {j: ("skipped" if j.startswith("parity") else "success") for j in needs}
+    for name in ("ci.yml", "ci-node.yml"):
+        alarm = job_text((ROOT / "skills/ci-pipeline/templates/workflows" / name).read_text(), "main-red")
+        cond = alarm.split("if:")[1].split("\n")[0]
+        # the plan job failed: its outputs are empty, and the alarm still runs on a push to main with tiers on
+        assert github_if(cond, results=plan_failed), name
+        assert github_if(cond, results={**plan_failed, "checks": "cancelled"}), name
+        assert not github_if(cond, results=plan_failed, tiers=""), name
+        assert not github_if(cond, results=plan_failed, event="pull_request", ref="refs/pull/3/merge"), name
+        assert not github_if(cond, results=plan_failed, cancelled=True), name
+        # as before: the plan's word decides when the plan ran
+        assert github_if(cond, results={**green, "backend": "failure"}, outputs={"checks": {"main-red": "true"}}), name
+        assert github_if(cond, results=green, outputs={"checks": {"main-red": "true"}}), name
+        assert not github_if(cond, results=green, outputs={"checks": {"main-red": "false"}}), name
+        assert "vars.E2E_TIERS == 'on'" in cond, name
+
 def load_ci_setup():
     import importlib.util
     spec = importlib.util.spec_from_file_location("ci_setup", TOOL)

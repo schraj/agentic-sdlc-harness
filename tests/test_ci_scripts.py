@@ -450,6 +450,16 @@ def test_alarm_opens_one_item_assigned_to_the_newest_merged_pull_requests_author
     assert f"ci/find-culprit.sh {green} {c2} -- 'orders/cancel.spec.ts' --grep 'gone'" in body
 
 
+def test_alarm_names_the_plan_job_when_it_failed_and_nothing_else_ran(gh, tmp_path):
+    repo, green, c1, c2, junit, state = history(tmp_path)
+    state["jobs"]["9"] = [job("checks", "failure", "tests"), {"name": "backend", "conclusion": "skipped", "steps": []},
+                          {"name": "e2e-full", "conclusion": "skipped", "steps": []}]
+    r, calls = gh(repo, state, "alarm", "--sha", c2, "--run-id", "9", "--suite", "failure", "--junit", str(tmp_path / "none-*.xml"))
+    assert r.returncode == 0, r.stderr
+    body = next(c for c in calls if c[:2] == ["issue", "create"])
+    body = body[body.index("--body") + 1]
+    assert "## Failed jobs (1)\n- checks" in body, body
+
 def test_alarm_with_no_green_run_and_an_account_that_cannot_be_assigned(gh, tmp_path):
     repo, green, c1, c2, junit, state = history(tmp_path)
     r, calls = gh(repo, {**state, "runs": [], "cannotAssign": True}, "alarm", "--sha", c2, "--run-id", "9", "--suite", "failure")
