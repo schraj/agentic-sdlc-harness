@@ -339,3 +339,13 @@ def test_action_gates_every_contract_the_pull_request_adds_and_fails_when_it_add
     git(repo, "commit", "-q", "-m", "code only")
     status, log, summary = run_action_steps(repo, tmp_path_factory.mktemp("c"), "main")
     assert status == 1 and "adds or changes no contract" in log and "FAILED" in summary, log
+
+
+def test_a_cited_test_is_not_matched_by_stem_across_files():
+    unit = [{"classname": "login.test.ts", "name": "signs in", "file": "", "status": "passed"}]
+    assert eg.test_result(unit, "e2e/specs/login.spec.ts", "signs in") == "no result"
+    assert eg.test_result([{**unit[0], "classname": "", "file": "src/login.test.ts"}], "e2e/specs/login.spec.ts", "signs in") == "no result"
+    assert eg.test_result(unit, "web/src/login.test.ts", "signs in") == "passed"
+    # a classname with no path and no extension (a module or class name) is still matched by its stem
+    assert eg.test_result([{**unit[0], "classname": "tests.test_login"}], "tests/test_login.py", "signs in") == "passed"
+    assert eg.test_result([{**unit[0], "classname": "App.Tests.LoginTests"}], "backend/tests/LoginTests.cs", "signs in") == "passed"

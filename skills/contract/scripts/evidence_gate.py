@@ -215,13 +215,22 @@ def name_matches(case_name: str, name: str) -> bool:
             or n.endswith(" › " + name) or n.endswith(" > " + name) or n.endswith("." + name))
 
 
+SOURCE_SUFFIXES = (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".py", ".cs", ".java")
+
+
 def path_matches(case: dict, path: str) -> bool:
-    """Does a JUnit case come from this file? File attribute, file-path classname, or module/class stem."""
+    """Does a JUnit case come from this file? A file attribute or classname that carries a path or a source file's
+    extension must name the file; only when neither does (a module or class name such as `tests.test_orders` or
+    `App.Tests.OrdersTests`) does the file's stem decide. So `login.test.ts` in one report is never `login.spec.ts`."""
+    named = False
     for attr in (case["file"], case["classname"]):
         a = attr.replace("\\", "/")
-        if "/" in a or Path(a).suffix in (".ts", ".js", ".py", ".cs", ".java"):
+        if "/" in a or Path(a).suffix in SOURCE_SUFFIXES:
+            named = True
             if a and (path.endswith(a) or a.endswith(path)):
                 return True
+    if named:
+        return False
     stem = Path(path).name.split(".")[0]
     return stem in case["classname"].split(".")
 
