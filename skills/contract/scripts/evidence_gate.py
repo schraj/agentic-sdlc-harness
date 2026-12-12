@@ -14,8 +14,9 @@
                         [--base REF | --changed FILE ...] [--signoff LOGIN] [--summary FILE]
 
 gate fails (exit 1) when the contract is invalid, a criterion has no evidence or less than its tier and
-its own `evidence` list require, a cited test or artifact doesn't exist, a cited test has no passing
-result in the JUnit reports (unless --no-results), the tier is below what .agent/risk.yaml requires for
+its own `evidence` list require, a cited test file or artifact doesn't exist, a cited test has no passing
+result in the JUnit reports (every case of a parametrised family must pass; with --no-results the title is
+only looked for in the source instead), the tier is below what .agent/risk.yaml requires for
 the changed files, or a full-tier contract has no human sign-off (--signoff, the login that added the
 `contract-approved` label; the CI action supplies it). --summary appends a markdown table (e.g. to
 $GITHUB_STEP_SUMMARY). Paths are relative to the current directory, which should be the repo root.
@@ -177,12 +178,15 @@ def path_matches(case: dict, path: str) -> bool:
 
 
 def test_result(cases: list[dict], path: str, name: str) -> str:
+    """Over every case the cited name matches (a parametrised family included): failed if any failed,
+    else skipped if any was skipped, else passed."""
     hits = [c for c in cases if name_matches(c["name"], name) and path_matches(c, path)]
     if not hits:
         return "no result"
-    if any(c["status"] == "failed" for c in hits):
-        return "failed"
-    return "passed" if any(c["status"] == "passed" for c in hits) else "skipped"
+    for status in ("failed", "skipped"):
+        if any(c["status"] == status for c in hits):
+            return status
+    return "passed"
 
 
 # ---------------------------------------------------------------- gate
@@ -207,13 +211,15 @@ def check_item(kind: str, value: str, cases: list[dict] | None) -> str | None:
     path, name = path.strip(), name.strip()
     if not Path(path).is_file():
         return f"test file {path} not found"
-    if name not in Path(path).read_text(encoding="utf-8", errors="replace"):
-        return f"test {name!r} not found in {path}"
-    if cases is not None:
-        res = test_result(cases, path, name)
-        if res != "passed":
-            return f"test {value}: {res} in this run"
-    return None
+    if cases is None:
+        # No reports (--no-results, local use): the best we can do is find the title in the source.
+        if name not in Path(path).read_text(encoding="utf-8", errors="replace"):
+            return f"test {name!r} not found in {path}"
+        return None
+    # The reports decide: a title built at run time (parametrised, template literal) is found there, and an
+    # invented one has no result.
+    res = test_result(cases, path, name)
+    return None if res == "passed" else f"test {value}: {res} in this run"
 
 
 def gate(contract: dict, evidence: dict, *, cases: list[dict] | None, files: list[str] | None,

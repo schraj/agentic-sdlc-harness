@@ -70,7 +70,7 @@ criteria:
 ```
 
 Evidence kinds:
-- **`test: <path>::<name>`** — a test in this repository. `<path>` must exist and contain `<name>` (the function name or test title). In CI the gate also requires a **passing** result for it in the run's JUnit reports, so a test that was skipped, failed or never ran is not evidence. For a test inside a describe block or class, use the innermost title; parameterized cases match by their base name.
+- **`test: <path>::<name>`** — a test in this repository. `<path>` must exist. In CI the gate looks `<name>` up in the run's JUnit reports, not in the source, so a title built at run time (a parameterized case, a template literal) counts as the report writes it; it requires a **passing** result there, so a test that was skipped, failed or never ran is not evidence. A name that matches a family of cases (parameterized cases match by their base name) passes only when every case in it passed: one skipped case is enough to refuse it. For a test inside a describe block or class, use the innermost title. Locally, with `--no-results`, the gate can only check that `<path>` contains `<name>`.
 - **`artifact: <path>`** — a file committed with the PR (screenshot, report, query output). Keep artifacts small; never include secrets or personal data.
 - **`note: <text>`** — a short human-readable argument. Enough for light tier only.
 - Any item may add `ci_run: <id or URL>` for traceability; the gate does not check it.

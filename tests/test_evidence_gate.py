@@ -88,6 +88,8 @@ def test_invented_test_or_missing_artifact(repo):
     ev["criteria"][0]["evidence"] = [{"test": "tests/test_orders.py::test_made_up"}, {"artifact": "shot.png"}]
     errs = "\n".join(run_gate(e=ev, cases=None)[0])
     assert "'test_made_up' not found in tests/test_orders.py" in errs and "artifact shot.png not found" in errs
+    errs = "\n".join(run_gate(e=ev)[0])                      # with reports: the reports decide
+    assert "test tests/test_orders.py::test_made_up: no result in this run" in errs
 
 
 def test_tier_minimums_and_required_kinds(repo):
@@ -147,3 +149,27 @@ def test_dotnet_and_vitest_junit_names():
     vitest = [{"classname": "src/app/jwt.service.spec.ts", "name": "JwtService > getToken > reads storage",
                "file": "", "status": "passed"}]
     assert eg.test_result(vitest, "web/src/app/jwt.service.spec.ts", "reads storage") == "passed"
+
+
+def test_a_title_found_only_in_the_reports_is_evidence(repo):
+    # A template-literal or parametrised title is not in the source text as written; the report decides.
+    (repo / "e2e/cancel.spec.ts").write_text("for (const n of [7]) test(`clerk sees order ${n}`, async () => {})\n")
+    (repo / "junit.xml").write_text(JUNIT.replace("cancel › clerk no longer sees order", "cancel › clerk sees order 7"))
+    ev = copy.deepcopy(EVIDENCE)
+    ev["criteria"][1]["evidence"] = [{"test": "e2e/cancel.spec.ts::clerk sees order 7"}]
+    assert run_gate(e=ev)[0] == []
+
+
+def test_a_family_with_one_skipped_case_is_not_evidence(repo):
+    (repo / "junit.xml").write_text(JUNIT.replace(
+        '<testcase classname="tests.test_orders" name="test_other">',
+        '<testcase classname="tests.test_orders" name="test_cancel_hides[closed]" file="tests/test_orders.py">'
+        '<skipped/></testcase>\n<testcase classname="tests.test_orders" name="test_other">'))
+    assert "AC1: test tests/test_orders.py::test_cancel_hides: skipped in this run" in run_gate()[0]
+
+
+def test_a_title_in_the_source_but_not_in_the_reports_fails(repo):
+    (repo / "tests/test_orders.py").write_text("def test_cancel_hides(): pass\ndef test_never_run(): pass\n")
+    ev = copy.deepcopy(EVIDENCE)
+    ev["criteria"][0]["evidence"] = [{"test": "tests/test_orders.py::test_never_run"}]
+    assert "AC1: test tests/test_orders.py::test_never_run: no result in this run" in run_gate(e=ev)[0]
