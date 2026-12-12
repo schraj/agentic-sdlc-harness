@@ -1,4 +1,5 @@
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -265,6 +266,55 @@ def load_ci_setup():
 RUN_URL = "https://github.com/o/app/actions/runs/{}"
 
 
+def check_proofs(repo, **env):
+    """`check --step-proofs` with the environment given (GITHUB_REPOSITORY unset unless named)."""
+    base = {k: v for k, v in os.environ.items() if k != "GITHUB_REPOSITORY"}
+    return subprocess.run([sys.executable, str(TOOL), "check", "--step-proofs", "docs/ci-step-proofs.md", "--repo", str(repo)],
+                          capture_output=True, text=True, env=base | env)
+
+
+def test_check_takes_a_step_proof_only_from_a_run_of_this_repository_and_each_run_for_one_step(tmp_path):
+    make_app(tmp_path)
+    run(tmp_path, "install", *ARGS)
+    steps = load_ci_setup().proof_steps((tmp_path / ".github/workflows/ci.yml").read_text())
+    proofs = tmp_path / "docs/ci-step-proofs.md"
+    proofs.parent.mkdir()
+
+    def write(url):
+        proofs.write_text("| Job | Step | Break | Red run |\n|---|---|---|---|\n" + "".join(
+            f"| {j} | `{s.replace('|', chr(92) + '|')}` | broke it | [run]({url(i)}) |\n" for i, (j, s) in enumerate(steps)))
+
+    def problems(**env):
+        return [l for l in check_proofs(tmp_path, **env).stdout.splitlines() if l.startswith("error:") and "ci-step-proofs" in l]
+
+    write(lambda i: f"https://github.com/o/app/actions/runs/{100 + i}")
+    assert problems(GITHUB_REPOSITORY="o/app") == []
+    # a run of another repository proves nothing here
+    bad = problems(GITHUB_REPOSITORY="o/other")
+    assert len(bad) == len(steps) and all("a run of o/app, not of o/other" in l for l in bad), bad[:2]
+    # one red run cannot prove two steps
+    write(lambda i: "https://github.com/o/app/actions/runs/1")
+    bad = problems(GITHUB_REPOSITORY="o/app")
+    assert len(bad) == len(steps) - 1 and all("run 1 is already the proof of" in l for l in bad), bad[:2]
+    # one push that breaks several jobs: each job's URL proves its own step, once
+    jobs = sorted({j for j, _ in steps})
+    write(lambda i: f"https://github.com/o/app/actions/runs/1/job/{jobs.index(steps[i][0])}")
+    bad = problems(GITHUB_REPOSITORY="o/app")
+    assert len(bad) == len(steps) - len(jobs) and all("is already the proof of" in l for l in bad), bad[:2]
+    write(lambda i: f"https://github.com/o/app/actions/runs/{1 if i == 0 else 2}/job/{i}")
+    assert problems(GITHUB_REPOSITORY="o/app") == []
+    write(lambda i: f"https://github.com/o/app/actions/runs/1" + ("" if i == 0 else f"/job/{i}"))
+    assert len(problems(GITHUB_REPOSITORY="o/app")) == len(steps) - 1      # the whole run cited, then one of its jobs
+    # no GITHUB_REPOSITORY: the origin remote names the repository; neither: the check cannot be made
+    write(lambda i: f"https://github.com/o/app/actions/runs/{100 + i}")
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    assert any("cannot tell which repository" in l for l in check_proofs(tmp_path).stdout.splitlines())
+    subprocess.run(["git", "-C", str(tmp_path), "remote", "add", "origin", "git@github.com:o/app.git"], check=True)
+    assert problems() == []
+    subprocess.run(["git", "-C", str(tmp_path), "remote", "set-url", "origin", "https://github.com/o/other.git"], check=True)
+    assert len(problems()) == len(steps)
+
+
 def test_check_flags_a_step_with_no_proof(tmp_path):
     make_app(tmp_path)
     run(tmp_path, "install", *ARGS)
@@ -283,8 +333,8 @@ def test_check_flags_a_step_with_no_proof(tmp_path):
         proofs.write_text("# CI step proofs\n\n| Job | Step | Break | Red run |\n|---|---|---|---|\n" + "".join(
             f"| {j} | `{s.replace('|', chr(92) + '|')}` | broke it | [run]({url}) |\n" for j, s, url in rows))
 
-    def problems():
-        out = run(tmp_path, "check", "--step-proofs", "docs/ci-step-proofs.md").stdout
+    def problems(**env):
+        out = check_proofs(tmp_path, **({"GITHUB_REPOSITORY": "o/app"} | env)).stdout
         return [l for l in out.splitlines() if "ci-step-proofs" in l and l.startswith("error:")]
 
     assert any("missing" in l for l in problems())                                # no file: every step is unproven

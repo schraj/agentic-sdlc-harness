@@ -19,7 +19,9 @@ check fails when placeholders or hook stubs remain, ci.yml and merge-gate.yml di
 projects lack the JUnit logger, the frontend has no test:ci script (or leaves $JUNIT_OUTPUT unquoted), or actionlint (when installed) reports problems.
 With --step-proofs FILE it also fails while a `run:` step of ci.yml has no row in FILE showing that the step can fail:
 a Markdown table row `| job | step | the break made | URL of the red run |`, the step named by its `name:` or, without
-one, by the first line of its command. Steps named `infra: …` (the environment, not the code), steps that run only
+one, by the first line of its command. The run must be a run of this repository (GITHUB_REPOSITORY, else the `origin`
+remote), and each run proves one step only (a URL naming the job, .../runs/<id>/job/<job id>, one step per job);
+runs are not looked up on GitHub. Steps named `infra: …` (the environment, not the code), steps that run only
 after a failure (`if: failure() …`, which report it) and steps that cannot fail by design (a command ending in `|| true`,
 the time budget, which reports and never fails) need no row.
 """
@@ -27,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -179,13 +182,27 @@ def proof_steps(text: str) -> list[tuple[str, str]]:
     return out
 
 
-PROOF_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/actions/runs/\d+(?:/(?:job|attempts)/\d+)?")
+PROOF_URL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/actions/runs/(\d+)(?:/job/(\d+)|/attempts/\d+)?")
+REMOTE = re.compile(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$")
 
 
-def step_proof_problems(workflow: str, proofs: Path, shown: str) -> list[str]:
-    """Why the proof file does not show every step of the workflow failing once (empty when it does)."""
+def this_repository(repo: Path) -> str | None:
+    """owner/repository of the checkout: GITHUB_REPOSITORY, else the `origin` remote on GitHub; None when neither says."""
+    if os.environ.get("GITHUB_REPOSITORY", "").strip():
+        return os.environ["GITHUB_REPOSITORY"].strip()
+    r = subprocess.run(["git", "-C", str(repo), "remote", "get-url", "origin"], capture_output=True, text=True)
+    m = REMOTE.search(r.stdout.strip()) if r.returncode == 0 else None
+    return m.group(1) if m else None
+
+
+def step_proof_problems(workflow: str, proofs: Path, shown: str, repository: str | None = None) -> list[str]:
+    """Why the proof file does not show every step of the workflow failing once (empty when it does). A proof is a red
+    run of `repository` (owner/repository), and each run proves one step. Runs are not looked up on GitHub."""
     if not proofs.is_file():
         return [f"{shown} missing: break each step of ci.yml once and record the red run (the ci-pipeline skill, install step 5)"]
+    if not repository:
+        return [f"{shown}: cannot tell which repository the red runs must belong to: set GITHUB_REPOSITORY to owner/repository, "
+                "or add the GitHub remote `origin`"]
     rows = {}
     for line in proofs.read_text().splitlines():
         if not line.strip().startswith("|"):
@@ -195,13 +212,28 @@ def step_proof_problems(workflow: str, proofs: Path, shown: str) -> list[str]:
             continue
         job, step = cells[0].strip("`"), " ".join(cells[1].strip("`").replace("\\|", "|").split())
         rows[(job, step)] = (cells[2], " ".join(cells[3:]))
-    errs = []
+    errs, used = [], {}
     for job, step in proof_steps(workflow):
         row = rows.get((job, step))
+        url = PROOF_URL.search(row[1]) if row else None
         if row is None:
             errs.append(f"{shown}: job {job}, step `{step}`: no proof that it can fail (a row: job, step, the break made, the URL of the red run)")
-        elif not row[0] or not PROOF_URL.search(row[1]):
+        elif not row[0] or not url:
             errs.append(f"{shown}: job {job}, step `{step}`: the row needs the break made and the URL of the red run (https://github.com/<owner>/<repo>/actions/runs/<id>)")
+        elif url.group(1).lower() != repository.lower():
+            errs.append(f"{shown}: job {job}, step `{step}`: the red run is a run of {url.group(1)}, not of {repository}")
+        else:
+            # A job stops at its first failed step, so a job of a run proves one step. A URL that names the job
+            # (…/runs/<id>/job/<job id>) lets one push prove a step in each of several jobs; a URL of the whole run
+            # proves one step, and no other row may cite that run.
+            run_id, job_id = url.group(2), url.group(3)
+            clash = used.get((run_id, job_id)) or used.get((run_id, None)) or (None if job_id else next(
+                (v for (r, _), v in used.items() if r == run_id), None))
+            if clash:
+                errs.append(f"{shown}: job {job}, step `{step}`: run {run_id}{f' job {job_id}' if job_id else ''} is already the proof "
+                            f"of {clash}: each step needs its own red run (or the URL of the job that went red)")
+            else:
+                used[(run_id, job_id)] = f"job {job}, step `{step}`"
     return errs
 
 
@@ -276,7 +308,7 @@ def cmd_check(a) -> int:
         errs.append(f"LEGACY_EVERY_PR is on in {on} and off in {off}: set it in both or in neither (the pipeline runs the "
                     "whole legacy suite on every event; the merge rule asks every code pull request for it)")
     if getattr(a, "step_proofs", None) and wf.is_file():
-        errs += step_proof_problems(wf.read_text(), repo / a.step_proofs, a.step_proofs)
+        errs += step_proof_problems(wf.read_text(), repo / a.step_proofs, a.step_proofs, this_repository(repo))
     if not (repo / ".agentic" / "VERSION").is_file():
         errs.append(".agentic/ not vendored: run install")
     if shutil.which("actionlint") and wf.is_file():
