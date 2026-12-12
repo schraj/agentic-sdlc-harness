@@ -13,7 +13,7 @@ The pipeline is one workflow, `.github/workflows/ci.yml` (two small ones beside 
 |---|---|---|
 | backend | always | restore, build, test (JUnit), publish |
 | frontend | always | install, build, unit tests (JUnit) |
-| e2e-plan | always | `ci/e2e-plan.mjs`: which E2E and legacy jobs this run starts (see "Two tiers") |
+| e2e-plan | always | `ci/e2e-plan.mjs`: which E2E and legacy jobs this run starts (see "Two tiers"); `ci/test-switch-check.mjs`: no test switched off in the source (see "Reports and switched-off tests") |
 | e2e-full (1…N) | tiers off: always; on: main, nightly, manual, labelled PRs | the whole `new` suite once, in `E2E_SHARDS` shards, each building and starting its own app and data; an empty shard passes, and the first shard fails the run when the project `new` lists no tests at all |
 | e2e-smoke | tiers on, PRs | the smoke set, the tests the work item's contract cites, the spec files the PR changes |
 | e2e | PRs | the one E2E check to require: the planned E2E jobs passed; tiers on: main is not red |
@@ -22,6 +22,13 @@ The pipeline is one workflow, `.github/workflows/ci.yml` (two small ones beside 
 | parity-legacy, parity | schedule, manual, label `parity`/`parity-full`, a PR that changes the suite | legacy up (`ci/legacy-up.sh` or the composite action), the legacy suite in shards; `parity` first checks the reviewer's approval of every exception and pending allowance (`ci/check-exception-approvals.py`), then compares the legacy reports with `e2e-full`'s |
 | design-changes | PRs | `ci/design-change-check.mjs`: every commit that changes the design is logged (see "Merge gates") |
 | deploy | push to main, `DEPLOY_ENABLED` = true | `ci/deploy.sh` behind the `production` environment's reviewers |
+
+## Reports and switched-off tests
+
+A test switched off checks nothing and passes every job. Two shipped checks refuse it; they are gates like the ones under "Merge gates".
+
+- **`ci/junit-check.mjs`** runs after every test step, on that step's JUnit report: backend, frontend, `e2e-smoke`, each `e2e-full` shard and the accessibility scan, each `parity-legacy` shard. A skipped test, an inverted test (Playwright's `test.fail`, which passes because its check fails), a report with no test, or a missing report fails the job. A shard may be empty (`--allow-empty`): the first shard counts the whole suite, and the comparison fails when it compares no test (`parity.py compare` exits 1 on zero rows).
+- **`ci/test-switch-check.mjs`** runs in the plan job, over every test file: `*.test.*`, `*.spec.*`, and scripts under a folder `test`, `tests`, `__tests__` or `e2e`, and C# files. It refuses the names `skip`, `only`, `todo`, `fixme`, `fail`, `fails`, `skipIf` and `runIf` as a member (`it.skip`, `ctx.skip()`, ``it[`fails`]``), as a key in braces (`const { fails } = it`, `{ skip: true }`), and as the type of a Playwright annotation; and `Skip =` in a C# attribute. Vitest's `it.fails` leaves no mark in a report, so only this check sees it. It reads text, not syntax: `assert.fail(…)`, a comment that names `it.skip`, or a variable called `skip` passed in a list is refused too. Throw instead, and name the variable otherwise.
 
 The gate and parity tools are **vendored** into `.agentic/` with the process version (`.agentic/VERSION`): CI never needs access to the plugin repository, and a run is reproducible from the commit alone. The pipeline scripts are copied into `ci/` and belong to the repository: edit them there.
 

@@ -1330,3 +1330,143 @@ def test_merge_check_on_github_takes_the_reviewers_logins_from_the_workflow_and_
     status, out = merge_check(state, "--all-open", "--status", MERGE_GATE="1", REVIEWER_LOGINS=REVIEWER)
     assert status == 1 and "#7 could not be judged" in out and [w[3:] for w in writes(tmp_path)][0][1] == "state=error"
 
+
+
+# --- junit-check.mjs: a skipped, inverted, empty or missing report fails its job -------------------------------------
+
+JUNIT_PASSED = '<testcase classname="a.test.ts" name="passes" time="0.1"></testcase>'
+JUNIT_FAILED = '<testcase classname="a.test.ts" name="fails" time="0.1"><failure message="x"/></testcase>'
+JUNIT_SKIPPED = '<testcase classname="a.test.ts" name="is skipped" time="0"><skipped/></testcase>'
+JUNIT_SKIPPED_TOO = '<testcase classname="a.test.ts" name="is skipped too" time="0">\n  <skipped message="todo"></skipped>\n</testcase>'
+# What Playwright's JUnit reporter writes for `test.fail()` and for the annotation `{ type: 'fail' }`.
+JUNIT_INVERTED = ('<testcase name="is inverted" classname="a.spec.ts" time="0.002">\n<properties>\n<property name="fail" value="">\n'
+                  '</property>\n</properties>\n</testcase>')
+
+
+def junit_report(tmp_path, name, cases):
+    f = tmp_path / name
+    f.write_text(f'<?xml version="1.0"?>\n<testsuites><testsuite name="s" tests="{len(cases)}">{"".join(cases)}</testsuite></testsuites>\n')
+    return str(f)
+
+
+def junit_check(*args):
+    r = subprocess.run(["node", str(CI / "junit-check.mjs"), *args], capture_output=True, text=True)
+    return r.returncode, r.stdout + r.stderr
+
+
+def test_junit_check_passes_a_report_of_passing_tests(tmp_path):
+    status, out = junit_check(junit_report(tmp_path, "ok.xml", [JUNIT_PASSED, JUNIT_PASSED]))
+    assert status == 0, out
+
+
+def test_junit_check_fails_a_skipped_test_and_names_it(tmp_path):
+    for case in (JUNIT_SKIPPED, JUNIT_SKIPPED_TOO):
+        status, out = junit_check(junit_report(tmp_path, "skip.xml", [JUNIT_PASSED, case]))
+        assert status == 1 and "skipped test" in out and "is skipped" in out, out
+
+
+def test_junit_check_fails_a_report_with_no_test_unless_an_empty_shard_is_allowed(tmp_path):
+    empty = junit_report(tmp_path, "empty.xml", [])
+    assert junit_check(empty)[0] == 1
+    assert junit_check("--allow-empty", empty)[0] == 0
+    assert junit_check("--allow-empty", junit_report(tmp_path, "skip2.xml", [JUNIT_SKIPPED]))[0] == 1   # still no skipped test
+
+
+def test_junit_check_counts_reports_together_and_fails_a_missing_one_even_where_empty_is_allowed(tmp_path):
+    assert junit_check(junit_report(tmp_path, "one.xml", [JUNIT_PASSED]), junit_report(tmp_path, "none.xml", []))[0] == 0
+    missing = str(tmp_path / "missing.xml")
+    for status, out in (junit_check(missing), junit_check("--allow-empty", missing),
+                        junit_check("--allow-empty", junit_report(tmp_path, "two.xml", [JUNIT_PASSED]), missing)):
+        assert status == 1 and "missing.xml: no such report" in out, out
+    assert junit_check()[0] == 2                                                         # no report named: usage
+
+
+def test_junit_check_fails_an_inverted_test_and_names_it_even_where_empty_is_allowed(tmp_path):
+    for args in ([], ["--allow-empty"]):
+        status, out = junit_check(*args, junit_report(tmp_path, "inverted.xml", [JUNIT_PASSED, JUNIT_INVERTED]))
+        assert status == 1 and "inverted test" in out and "is inverted" in out, out
+
+
+def test_junit_check_leaves_a_failed_test_to_the_test_runner(tmp_path):
+    assert junit_check(junit_report(tmp_path, "failed.xml", [JUNIT_FAILED]))[0] == 0
+
+
+# --- test-switch-check.mjs: a test switched off in the source is refused ---------------------------------------------
+
+SWITCHED_OFF = [
+    "import { it } from 'vitest';\nit.skip('a', () => {});",
+    "import { it } from 'vitest';\nit.only('a', () => {});",
+    "import { it } from 'vitest';\nit.todo('a');",
+    "import { describe } from 'vitest';\ndescribe.skip('a', () => {});",
+    "import { it } from 'vitest';\nit.skipIf(true)('a', () => {});",
+    "import { it } from 'vitest';\nit.runIf(false)('a', () => {});",
+    "import { it } from 'vitest';\nit.fails('a', () => {});",
+    "import { it } from 'vitest';\nit['skip']('a', () => {});",
+    "import { it } from 'vitest';\nit('a', (ctx) => { ctx.skip(); });",
+    "import { test } from '@playwright/test';\ntest.describe.skip('a', () => {});",
+    "import { test } from '@playwright/test';\ntest.fixme('a', async () => {});",
+    "import { test } from '@playwright/test';\ntest('a', async () => { test.skip(true, 'why'); });",
+    "import { it } from 'vitest';\nit('a', { skip: true }, () => {});",
+    "import { it } from 'vitest';\nit('a', { 'only': true }, () => {});",
+    "import { it } from 'vitest';\nit('a', { todo: true }, () => {});",
+    "import { it } from 'vitest';\nit('a', { fails: true }, () => {});",
+    "import { describe } from 'vitest';\ndescribe.only('a', () => {});",
+    "import { it } from 'vitest';\nconst { fails } = it;\nfails('a', () => {});",
+    "import { it } from 'vitest';\nconst { skip: off } = it;\noff('a', () => {});",
+    "import { it } from 'vitest';\nit[`fails`]('a', () => {});",
+    "import { it } from 'vitest';\nit[`skip`]('a', () => {});",
+    "import { test } from '@playwright/test';\ntest('a', async () => { test.fail(); });",
+    "import { test } from '@playwright/test';\ntest.fail('a', async () => {});",
+    "import { test } from '@playwright/test';\ntest('a', { annotation: { type: 'fail' } }, async () => {});",
+    "import { test } from '@playwright/test';\ntest('a', { annotation: [{ type: 'issue' }, { type: 'skip' }] }, async () => {});",
+    "import { test } from '@playwright/test';\ntest('a', { annotation: { type: 'fixme', description: 'later' } }, async () => {});",
+]
+SWITCHED_ON = [
+    "import { describe, it } from 'vitest';\ndescribe('a', () => { it('b', () => {}); });",
+    "import { test } from '@playwright/test';\nconst row = { a: 1 };\n"
+    "test('a', { annotation: { type: 'issue', description: 'x' } }, async () => { console.log(row[`a`]); });",
+]
+
+
+def switch_check(*args, cwd=None):
+    r = subprocess.run(["node", str(CI / "test-switch-check.mjs"), *args], capture_output=True, text=True, cwd=cwd)
+    return r.returncode, r.stdout + r.stderr
+
+
+def test_switch_check_refuses_each_form(tmp_path):
+    for where in ("packages/core/test/unit/x.test.ts", "apps/web/test/x.ts", "e2e/checks/x.spec.ts", "src/orders.spec.mjs"):
+        for i, code in enumerate(SWITCHED_OFF):
+            f = tmp_path / str(i) / where
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(code)
+            status, out = switch_check(str(tmp_path / str(i)))
+            assert status == 1 and "a test is never switched off" in out and f"{where}:" in out, (where, code, out)
+    found = js(imp("test-switch-check.mjs", "switchedOff") + f"console.log(JSON.stringify({json.dumps(SWITCHED_OFF)}.map((c) => switchedOff(c, 'x.test.ts').length)));")
+    assert all(found), found
+    lines = js(imp("test-switch-check.mjs", "switchedOff") + "console.log(JSON.stringify(switchedOff(\"it('a', () => {});\\nconst { fails } = it;\", 'x.test.ts')));")
+    assert [h["line"] for h in lines] == [2]                                             # each place is named by its line
+
+
+def test_switch_check_passes_ordinary_tests_and_reads_only_test_files(tmp_path):
+    for i, code in enumerate(SWITCHED_ON):
+        (tmp_path / "test").mkdir(exist_ok=True)
+        (tmp_path / "test" / f"ok{i}.test.ts").write_text(code)
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/pager.ts").write_text("export const page = (q) => q.skip(10).take(5);\n")   # not a test file
+    (tmp_path / "node_modules/x/test").mkdir(parents=True)
+    (tmp_path / "node_modules/x/test/a.test.js").write_text("it.skip('a', () => {});\n")         # not the repository's
+    status, out = switch_check(cwd=tmp_path)
+    assert status == 0 and "2 test file(s), none switched off" in out, out
+    assert switch_check("--all", cwd=tmp_path)[0] == 2
+
+
+def test_switch_check_refuses_a_skipped_dotnet_test_and_passes_the_shipped_suite_templates(tmp_path):
+    cs = tmp_path / "backend/tests/App.Tests/OrdersTests.cs"
+    cs.parent.mkdir(parents=True)
+    cs.write_text('public class OrdersTests {\n  [Fact]\n  public void A() {}\n  [Fact(Skip = "later")]\n  public void B() {}\n}\n')
+    status, out = switch_check(str(tmp_path))
+    assert status == 1 and "OrdersTests.cs:4:" in out, out
+    cs.write_text('public class OrdersTests {\n  [Fact]\n  public void A() { var p = new Page { Skip = 10 }; }\n}\n')
+    assert switch_check(str(tmp_path))[0] == 0, "an object initialiser is not an attribute"
+    status, out = switch_check(str(ROOT / "skills/parity-e2e/templates"))
+    assert status == 0, out                                                             # the scaffold's own suite is not refused

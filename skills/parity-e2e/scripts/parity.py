@@ -21,8 +21,8 @@ other fails or lacks it), divergence (baseline fails, the other passes), broken 
 (skipped or missing on the baseline). A test under pending/ that only the baseline ran is "pending"; it
 passes only when the pending allow-list names it (a spec moved to pending/ does not drop out of the comparison
 unnoticed). It exits 1 when any non-parity result is not approved in the exceptions file or, for pending, in the
-allow-list. With --requirements it also lists in-scope stories that no test covers. Test titles
-carry story ids in brackets, e.g. "[S-02.01.03] Customer cancels an order › hides it from the open list".
+allow-list, or when it compares no test at all. With --requirements it also lists in-scope stories that no test
+covers. Test titles carry story ids in brackets, e.g. "[S-02.01.03] Customer cancels an order › hides it from the open list".
 """
 from __future__ import annotations
 
@@ -189,12 +189,14 @@ def in_scope_stories(path: str, epics: list[str] | None = None, exclude: list[st
 
 
 def summary_md(rep: dict) -> str:
-    c, ok = rep["counts"], not rep["unapproved"]
+    c, ok = rep["counts"], not rep["unapproved"] and bool(rep["rows"])
     approved = sum(1 for r in rep["rows"] if r["approved"])
     lines = [f"## Parity: {'passed' if ok else 'FAILED'}", "",
              f"Baseline **{rep['baseline']}** vs {', '.join(f'**{t}**' for t in rep['targets'] if t != rep['baseline'])}: "
              f"{len(rep['rows'])} tests · {c['parity']} parity · {c['pending']} pending · {c['regression']} regression · "
              f"{c['divergence']} divergence · {c['broken']} broken · {c['not run']} not run · {approved} approved", ""]
+    if not rep["rows"]:
+        lines += ["No test was compared: a comparison of nothing proves nothing, so it fails.", ""]
     diff = [r for r in rep["rows"] if r["class"] != "parity"]
     if diff:
         lines += ["| Test | " + " | ".join(rep["targets"]) + " | Class | Approved |",
@@ -253,7 +255,7 @@ def cmd_compare(a) -> int:
     if a.json:
         Path(a.json).write_text(json.dumps(rep, indent=2, default=str), encoding="utf-8")
     print(md)
-    return 1 if rep["unapproved"] else 0
+    return 1 if rep["unapproved"] or not rep["rows"] else 0
 
 
 def cmd_init(a) -> int:

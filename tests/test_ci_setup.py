@@ -1,4 +1,5 @@
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -101,7 +102,7 @@ def test_install_alone_names_the_missing_skills(tmp_path):
 
 NODE_ARGS = ["--backend", "node", "--backend-dir", "apps/api", "--frontend-dir", "apps/web", "--frontend-dist", "apps/web/dist"]
 CI_SCRIPTS = ("e2e-plan.mjs", "select-pr-specs.mjs", "run-history.mjs", "red-main-issue.mjs", "red-main-report.mjs",
-              "time-budget.mjs", "find-culprit.sh",
+              "time-budget.mjs", "find-culprit.sh", "junit-check.mjs", "test-switch-check.mjs",
               "design-change-check.mjs", "check-exception-approvals.py", "merge-check.mjs")
 
 
@@ -209,3 +210,34 @@ def test_both_workflow_templates_fail_a_whole_suite_that_has_no_tests_though_an_
         assert "if: ${{ matrix.shard == 1 }}" in step, name                  # once per run
         assert 'npx playwright test --project new --list > "$RUNNER_TEMP/suite-list.txt" ||' in step and "--pass-with-no-tests" not in step.split("run: |")[1].split("working-directory")[0], name
         assert "grep -Eq '^Total: [1-9][0-9]* tests? in '" in step and step.count("exit 1") == 2, name
+
+
+def job_text(wf: str, name: str) -> str:
+    """One job of a workflow template, from its key to the next job's key."""
+    rest = wf[wf.index(f"\n  {name}:\n") + 1:]
+    m = re.search(r"\n  [\w-]+:\n", rest)
+    return rest[:m.start()] if m else rest
+
+
+def test_both_templates_check_every_report():
+    for name in ("ci.yml", "ci-node.yml"):
+        wf = (ROOT / "skills/ci-pipeline/templates/workflows" / name).read_text()
+        for job, check in (("backend", "node ci/junit-check.mjs reports/backend/"),
+                           ("frontend", "node ci/junit-check.mjs reports/frontend/junit.xml"),
+                           ("e2e-smoke", "node ci/junit-check.mjs reports/e2e/junit.xml"),
+                           ("e2e-full", "node ci/junit-check.mjs --allow-empty reports/e2e-full/new-${{ matrix.shard }}.xml"),
+                           ("e2e-full", "node ci/junit-check.mjs reports/e2e-full/checks.xml"),
+                           ("parity-legacy", "node ci/junit-check.mjs --allow-empty reports/parity/legacy-${{ matrix.shard }}.xml")):
+            text = job_text(wf, job)
+            assert check in text, (name, job, check)
+        # the accessibility scan writes a report, refuses .only, and is checked without --allow-empty
+        full = job_text(wf, "e2e-full")
+        scan = full[full.index("- name: accessibility scan"):]
+        assert "playwright.checks.config.ts --forbid-only --reporter list,junit" in scan, name
+        assert 'PLAYWRIGHT_JUNIT_OUTPUT_FILE: "${{ github.workspace }}/reports/e2e-full/checks.xml"' in scan, name
+        # every report a test step writes is checked: no JUnit output without a check of it
+        for out in ("reports/backend/", "reports/frontend/junit.xml", "reports/e2e/junit.xml", "reports/e2e-full/new-", "reports/parity/legacy-"):
+            assert f"junit-check.mjs {out}" in wf or f"junit-check.mjs --allow-empty {out}" in wf, (name, out)
+        # the plan job reads every test file for a test switched off, so it checks out the whole tree
+        plan = job_text(wf, "e2e-plan") if "\n  e2e-plan:\n" in wf else job_text(wf, "checks")
+        assert "node ci/test-switch-check.mjs" in plan and "sparse-checkout" not in plan, name

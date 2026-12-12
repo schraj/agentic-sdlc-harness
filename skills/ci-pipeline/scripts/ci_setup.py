@@ -10,7 +10,7 @@
 
 install renders .github/workflows/ci.yml (kept if it exists, unless --force), copies the ci/ hook stubs that
 don't exist yet and the ci/ pipeline scripts (the E2E plan, pull-request selection, the red-main item and report,
-the time budget, the culprit search, and the merge gates: the design-change check, the approval check for exceptions
+the time budget, the culprit search, the report check and the switched-off-test check, and the merge gates: the design-change check, the approval check for exceptions
 and pending allowances, the merge check; kept if they exist, unless --force), and vendors this plugin's evidence gate
 and parity tools into .agentic/ with the process version, so CI needs no access to the plugin repository and every
 run is pinned to one process version. Re-run install to refresh .agentic/ after upgrading the plugin.
@@ -40,11 +40,12 @@ HOOKS = ("start-app.sh", "legacy-up.sh", "deploy.sh")
 # Node back end: no deploy job (nothing is deployed); db hooks give the app its database server.
 NODE_HOOKS = ("start-app.sh", "legacy-up.sh", "db-up.sh", "wait-db.sh")
 # Pipeline scripts (templates/ci/): the plan of E2E jobs, the pull request's tests, the red-main item and report, the
-# time budget, the culprit search, and the merge gates (the design-change check, the approval check for exceptions and
-# pending allowances, the merge check). Both variants; the workflow runs them with the runner's own node (the approval
+# time budget, the culprit search, the report check (a skipped, inverted, empty or missing JUnit report fails its job),
+# the check for tests switched off in the source, and the merge gates (the design-change check, the approval check for
+# exceptions and pending allowances, the merge check). Both variants; the workflow runs them with the runner's own node (the approval
 # check with uv).
 CI_SCRIPTS = ("e2e-plan.mjs", "select-pr-specs.mjs", "run-history.mjs", "red-main-issue.mjs", "red-main-report.mjs",
-              "time-budget.mjs", "find-culprit.sh",
+              "time-budget.mjs", "find-culprit.sh", "junit-check.mjs", "test-switch-check.mjs",
               "design-change-check.mjs", "check-exception-approvals.py", "merge-check.mjs")
 # The merge rule on GitHub, both variants: merge-gate.yml sets the status `merge-gate` that main requires, and
 # merge-gate-trigger.yml starts it when a review arrives.

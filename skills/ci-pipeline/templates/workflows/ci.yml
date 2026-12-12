@@ -49,6 +49,8 @@ jobs:
       - run: dotnet build "$BACKEND_SOLUTION" --no-restore -c Release
       # test projects reference JunitXml.TestLogger (see the ci-pipeline skill)
       - run: dotnet test "$BACKEND_SOLUTION" --no-build -c Release --logger "junit;LogFilePath=$GITHUB_WORKSPACE/reports/backend/{assembly}.xml"
+      # A skipped test, or a report with no test, fails the job: a test switched off checks nothing.
+      - run: node ci/junit-check.mjs reports/backend/*.xml
       - run: dotnet publish "$BACKEND_PROJECT" --no-build -c Release -o out/backend
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
@@ -71,6 +73,8 @@ __SETUP_BUN__      - run: __PM_INSTALL__
       # `test:ci` runs the unit tests once and writes JUnit to $JUNIT_OUTPUT
       - run: __PM_RUN__ test:ci
         env: { JUNIT_OUTPUT: "${{ github.workspace }}/reports/frontend/junit.xml" }
+      - run: node ci/junit-check.mjs reports/frontend/junit.xml
+        working-directory: ${{ github.workspace }}
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with: { name: junit-frontend, path: reports, if-no-files-found: error }
@@ -93,8 +97,7 @@ __SETUP_BUN__      - run: __PM_INSTALL__
       legacy-specs: ${{ steps.plan.outputs.legacy-specs }}
       legacy-shards: ${{ steps.plan.outputs.legacy-shards }}
     steps:
-      - uses: actions/checkout@v4
-        with: { sparse-checkout: ci }
+      - uses: actions/checkout@v4             # the whole tree: the switch check reads every test file
       - id: plan                        # the runner's own node: the script uses node's standard library only
         run: |
           if [ "$EVENT" = pull_request ]; then
@@ -109,6 +112,10 @@ __SETUP_BUN__      - run: __PM_INSTALL__
           REF: ${{ github.ref }}
           PR: ${{ github.event.pull_request.number }}
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+      # A test switched off in the source (skip, only, todo, fixme, fail, fails, skipIf, runIf; `Skip =` in C#) fails here,
+      # before anything runs: ci/junit-check.mjs sees only what a report shows, and Vitest's `it.fails` shows nothing.
+      - name: no test is switched off
+        run: node ci/test-switch-check.mjs
 
   # Two tiers on, pull requests: the smoke set, the tests the contract cites and the spec files the pull request changes
   # (ci/select-pr-specs.mjs). It needs only e2e-plan: it builds what it runs, so it starts beside backend and frontend.
@@ -174,6 +181,8 @@ __SETUP_BUN__      - name: Build the app into out/backend and out/frontend
         env:
           GREP: ${{ steps.select.outputs.grep }}
           PLAYWRIGHT_JUNIT_OUTPUT_FILE: "${{ github.workspace }}/reports/e2e/junit.xml"
+      # A skipped or inverted test, or a report with no test, fails the job: a test switched off checks nothing.
+      - run: node ci/junit-check.mjs reports/e2e/junit.xml
       - if: ${{ !cancelled() }}
         run: node ci/time-budget.mjs reports/e2e/junit.xml
       - if: ${{ failure() && (steps.browsers.outcome == 'failure' || steps.browser-packages.outcome == 'failure' || steps.app.outcome == 'failure') }}
@@ -255,12 +264,18 @@ __SETUP_BUN__      - name: Build the app into out/backend and out/frontend
       - run: npx playwright test --project new --forbid-only --reporter list,junit --pass-with-no-tests --shard ${{ matrix.shard }}/${{ strategy.job-total }}
         working-directory: ${{ env.E2E_DIR }}
         env: { PLAYWRIGHT_JUNIT_OUTPUT_FILE: "${{ github.workspace }}/reports/e2e-full/new-${{ matrix.shard }}.xml" }
+      # No test skipped or inverted; a shard may be empty (the suite as a whole has tests, above).
+      - run: node ci/junit-check.mjs --allow-empty reports/e2e-full/new-${{ matrix.shard }}.xml
       # The checks of the new application alone (e2e/checks/: the accessibility scan). Once per run, on the first
-      # shard; outside the suite, so the comparison with legacy never sees them. Zero tests fails.
+      # shard; outside the suite, so the comparison with legacy never sees them (it reads new-*.xml only). Zero tests,
+      # or a skipped or inverted one, fails.
       - name: accessibility scan
         if: ${{ matrix.shard == 1 && hashFiles(format('{0}/playwright.checks.config.ts', env.E2E_DIR)) != '' }}
-        run: npx playwright test -c playwright.checks.config.ts --reporter list
+        run: npx playwright test -c playwright.checks.config.ts --forbid-only --reporter list,junit
         working-directory: ${{ env.E2E_DIR }}
+        env: { PLAYWRIGHT_JUNIT_OUTPUT_FILE: "${{ github.workspace }}/reports/e2e-full/checks.xml" }
+      - if: ${{ matrix.shard == 1 && hashFiles(format('{0}/playwright.checks.config.ts', env.E2E_DIR)) != '' }}
+        run: node ci/junit-check.mjs reports/e2e-full/checks.xml
       - if: ${{ !cancelled() }}
         run: node ci/time-budget.mjs reports/e2e-full/new-${{ matrix.shard }}.xml
       - if: ${{ failure() && (steps.browsers.outcome == 'failure' || steps.browser-packages.outcome == 'failure' || steps.app.outcome == 'failure') }}
@@ -386,6 +401,8 @@ __SETUP_BUN__      - name: Build the app into out/backend and out/frontend
           E2E_PENDING: "1"
           LEGACY_SPECS: ${{ needs.e2e-plan.outputs.legacy-specs }}
           PLAYWRIGHT_JUNIT_OUTPUT_FILE: ${{ github.workspace }}/reports/parity/legacy-${{ matrix.shard }}.xml
+      # No test skipped or inverted on legacy; a shard may be empty (the comparison fails when it compares no test).
+      - run: node ci/junit-check.mjs --allow-empty reports/parity/legacy-${{ matrix.shard }}.xml
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() }}
         with: { name: "parity-legacy-${{ matrix.shard }}", path: reports/parity, if-no-files-found: error }
