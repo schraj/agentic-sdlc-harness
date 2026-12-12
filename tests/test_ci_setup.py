@@ -250,9 +250,16 @@ def test_both_templates_raise_the_alarm_on_any_failed_job_on_main():
     for name in ("ci.yml", "ci-node.yml"):
         alarm = job_text((ROOT / "skills/ci-pipeline/templates/workflows" / name).read_text(), "main-red")
         needs = alarm.split("needs: [")[1].split("]")[0].split(", ")
-        assert {"backend", "frontend", "e2e-full", "checks"} <= set(needs), (name, needs)
-        assert "contains(needs.*.result, 'failure')" in alarm.split("if:")[1].split("\n")[0], name
-        assert "SUITE: ${{ contains(needs.*.result, 'failure') && 'failure' || 'success' }}" in alarm, name
+        assert {"backend", "frontend", "e2e-full", "checks", "parity-legacy", "parity"} <= set(needs), (name, needs)
+        cond = alarm.split("if:")[1].split("\n")[0]
+        assert "contains(needs.*.result, 'failure')" in cond and "!cancelled()" in cond, name
+        # a job that timed out may report `cancelled` though the run was not cancelled: red, not nothing
+        assert "contains(needs.*.result, 'cancelled')" in cond, name
+        # green needs the legacy job and the comparison passed or skipped (they run only when the plan says so)
+        for job in ("parity-legacy", "parity"):
+            assert f"""contains(fromJSON('["success", "skipped"]'), needs.{job}.result)""" in cond, (name, job)
+        red = "(contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))"
+        assert red in cond and f"SUITE: ${{{{ {red} && 'failure' || 'success' }}}}" in alarm, name
 
 
 def load_ci_setup():

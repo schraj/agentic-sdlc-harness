@@ -359,12 +359,14 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
 
-  # Two tiers on, runs on main: when any job it waits for fails (the unit jobs, the plan, a shard of the whole suite) outside
-  # an `infra:` step, open or update the one item "BROKEN: main is red at <sha>" naming the failed jobs; when they all
-  # pass, close the open one with a comment naming this run.
+  # Two tiers on, runs on main: when any job it waits for fails (the unit jobs, the plan, a shard of the whole suite, the
+  # legacy suite or the comparison when the plan ran them, as with LEGACY_EVERY_PR) outside an `infra:` step, open or
+  # update the one item "BROKEN: main is red at <sha>" naming the failed jobs; when they all pass (the legacy jobs may
+  # be skipped), close the open one with a comment naming this run. A job it waits for that reports `cancelled` while
+  # the run was not cancelled (a job that ran out of time may report so) is red too.
   main-red:
-    needs: [checks, backend, frontend, e2e-full]
-    if: ${{ !cancelled() && needs.checks.outputs.main-red == 'true' && (contains(needs.*.result, 'failure') || (needs.checks.result == 'success' && needs.backend.result == 'success' && needs.frontend.result == 'success' && needs.e2e-full.result == 'success')) }}
+    needs: [checks, backend, frontend, e2e-full, parity-legacy, parity]
+    if: ${{ !cancelled() && needs.checks.outputs.main-red == 'true' && ((contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) || (needs.checks.result == 'success' && needs.backend.result == 'success' && needs.frontend.result == 'success' && needs.e2e-full.result == 'success' && contains(fromJSON('["success", "skipped"]'), needs.parity-legacy.result) && contains(fromJSON('["success", "skipped"]'), needs.parity.result))) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -381,7 +383,7 @@ jobs:
       - run: node ci/red-main-issue.mjs alarm --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --suite "$SUITE" --junit reports/e2e-full/*.xml
         env:
           GH_TOKEN: ${{ github.token }}
-          SUITE: ${{ contains(needs.*.result, 'failure') && 'failure' || 'success' }}
+          SUITE: ${{ (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')) && 'failure' || 'success' }}
 
   # Same suite against the legacy system and the new one; every difference must be approved. The legacy app needs
   # Windows (composite action) and is the expensive part: it runs on a schedule, by hand, with the label `parity` or
