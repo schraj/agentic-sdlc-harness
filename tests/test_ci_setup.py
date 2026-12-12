@@ -458,8 +458,13 @@ def test_the_pipeline_and_the_merge_gate_agree_on_legacy_every_pr(tmp_path):
     assert "LEGACY_EVERY_PR" not in run(tmp_path, "check").stdout
 
 
-def test_both_pipelines_start_on_a_retarget():
+def test_an_edit_of_the_title_or_description_does_not_rerun_the_pipeline():
+    # A retarget is also `edited`; leaving it out fails closed: a pull request into another branch than the default is
+    # refused by the merge rule, and after a retarget to the default branch its old failure stays until a push or a
+    # label runs the pipeline again (the skill says so).
     for name in ("ci.yml", "ci-node.yml"):
         wf = (ROOT / "skills/ci-pipeline/templates/workflows" / name).read_text()
         types = wf.split("\n  pull_request:\n")[1].split("types: [")[1].split("]")[0].split(", ")
-        assert "edited" in types, (name, types)
+        assert "edited" not in types and {"opened", "synchronize", "labeled", "unlabeled"} <= set(types), (name, types)
+    skill = (ROOT / "skills/ci-pipeline/SKILL.md").read_text()
+    assert "after retargeting a pull request, push or relabel" in " ".join(skill.split()).lower()
