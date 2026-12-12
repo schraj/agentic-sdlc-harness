@@ -15,11 +15,13 @@ evidence is the file of the same name under .agent/evidence/ unless --evidence s
   evidence_gate.py scaffold (--item ITEM | --contract PATH) [--evidence PATH]
                                                        evidence skeleton, one entry per criterion
   evidence_gate.py contracts --base REF                the contracts the branch adds or changes since the merge base
+                                                       (a changed one only with its evidence changed too)
   evidence_gate.py gate [--item ITEM | --contract PATH] [--evidence PATH] [--risk …] [--junit GLOB ...]
                         [--no-results] [--base REF | --changed FILE ...] [--signoff LOGIN] [--summary FILE]
 
 gate with --base and no --item or --contract gates every contract the branch adds or changes since the merge base
-with `base`, and fails when there is none: a pull request that adds or changes no contract has no work item.
+with `base`, and fails when there is none: a pull request that adds or changes no contract has no work item. A
+changed contract counts only when the branch also changes its evidence file: touching an old contract is no work item.
 contracts fails the same way. gate fails (exit 1) when a contract is invalid or its file name is not its item,
 a criterion has no evidence or less than its tier and its own `evidence` list require, a cited test file or
 artifact doesn't exist, a cited test has no passing result in the JUnit reports (every case of a parametrised
@@ -163,17 +165,27 @@ def changed_files(base: str) -> list[str]:
 
 
 def branch_contracts(base: str) -> list[str]:
-    """The contract files the branch adds or changes since the merge base with `base` (uncommitted ones included).
+    """The work items of the branch since the merge base with `base` (uncommitted files included): every contract it
+    adds, and every contract it changes whose evidence file it also adds or changes. A contract only touched, its
+    evidence as it was, is no work item: reopening an item means adding to its contract and its evidence together.
     A contract that came in by merging the base is not the branch's: it is not in the diff from the merge base."""
     mb = git("merge-base", base, "HEAD")[0].strip()
-    files = (git("diff", "--name-only", "--no-renames", "--diff-filter=AM", mb, "--", CONTRACTS_DIR)
-             + git("ls-files", "--others", "--exclude-standard", "--", CONTRACTS_DIR))
-    return sorted({f for f in files if f and Path(f).parent.as_posix() == CONTRACTS_DIR and f.endswith(".yaml")})
+
+    def under(folder: str, flt: str) -> set[str]:
+        files = git("diff", "--name-only", "--no-renames", f"--diff-filter={flt}", mb, "--", folder)
+        if "A" in flt:
+            files += git("ls-files", "--others", "--exclude-standard", "--", folder)
+        return {f for f in files if f and Path(f).parent.as_posix() == folder and f.endswith(".yaml")}
+
+    added, changed = under(CONTRACTS_DIR, "A"), under(CONTRACTS_DIR, "M")
+    evidence = under(EVIDENCE_DIR, "AM")
+    return sorted(added | {c for c in changed if evidence_path(c) in evidence})
 
 
 def no_contract(base: str) -> str:
     return (f"the branch adds or changes no contract under {CONTRACTS_DIR}/ since its merge base with {base}: "
-            f"every pull request the gate runs on is a work item, with {CONTRACTS_DIR}/<item>.yaml")
+            f"every pull request the gate runs on is a work item, with {CONTRACTS_DIR}/<item>.yaml (a changed contract "
+            f"counts only with its evidence file in {EVIDENCE_DIR}/ changed too)")
 
 
 # ---------------------------------------------------------------- JUnit results

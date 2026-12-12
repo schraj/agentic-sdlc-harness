@@ -18,7 +18,7 @@ The pipeline is one workflow, `.github/workflows/ci.yml` (two small ones beside 
 | e2e-smoke | tiers on, PRs | the smoke set, the tests the work item's contract cites, the spec files the PR changes |
 | e2e | PRs | the one E2E check to require: the planned E2E jobs passed; tiers on: main is not red |
 | main-red | tiers on, main | opens, updates or closes the `BROKEN: main is red` item |
-| evidence-gate | PRs | the `contract` skill's gate, on each contract the PR adds or changes (none fails), over every JUnit report from this run |
+| evidence-gate | PRs | the `contract` skill's gate, on each contract the PR adds, or changes together with its evidence file (none fails), over every JUnit report from this run |
 | parity-legacy, parity | schedule, manual, label `parity`/`parity-full`, a PR that changes the suite; with `LEGACY_EVERY_PR`, every PR (but documents only) and every push to main | legacy up (`ci/legacy-up.sh` or the composite action), the legacy suite in shards; `parity` first checks the reviewer's approval of every exception and pending allowance (`ci/check-exception-approvals.py`), then compares the legacy reports with `e2e-full`'s |
 | deploy | push to main, `DEPLOY_ENABLED` = true | `ci/deploy.sh` behind the `production` environment's reviewers |
 

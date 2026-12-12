@@ -7,7 +7,8 @@ inputs:
   contract:
     description: >-
       One contract file to gate. Empty (the default): every contract under .agent/contracts/ that the pull request
-      adds or changes since its merge base, each with .agent/evidence/<same name>; the gate fails when there is none.
+      adds since its merge base, or changes together with its evidence file, each with .agent/evidence/<same name>;
+      the gate fails when there is none.
     default: ""
   evidence:
     description: The evidence manifest of `contract`. Empty (the default) means .agent/evidence/<the contract's file name>.
@@ -58,7 +59,8 @@ runs:
         EVIDENCE: ${{ inputs.evidence }}
       run: |
         # One line per contract: <contract path><TAB><evidence path>. With no `contract` input, the contracts the pull
-        # request adds or changes since its merge base; none fails here (a pull request the gate runs on is a work item).
+        # request adds since its merge base, or changes with its evidence; none fails here (a pull request the gate runs on
+        # is a work item).
         list="$RUNNER_TEMP/evidence-gate-contracts.tsv"
         if [ -n "$CONTRACT" ]; then
           printf '%s\t%s\n' "$CONTRACT" "${EVIDENCE:-.agent/evidence/$(basename "$CONTRACT")}" > "$list"

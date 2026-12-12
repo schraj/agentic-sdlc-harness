@@ -195,8 +195,39 @@ def test_two_branches_add_contracts_and_merge_without_conflict(repo):
     assert r.returncode == 0, r.stdout + r.stderr
     assert "GH#2" in r.stdout and "GH#1" not in r.stdout
     (repo / ".agent/contracts/GH#1.yaml").write_text(yaml.safe_dump(dict(CONTRACT, item="GH#1", title="Reopened")))
-    r = cli("contracts", "--base", "main", cwd=repo)                # a change to an old contract counts
+    r = cli("contracts", "--base", "main", cwd=repo)                # a change to an old contract alone does not count
+    assert r.stdout.split() == [".agent/contracts/GH#2.yaml"]
+    (repo / ".agent/evidence/GH#1.yaml").write_text(yaml.safe_dump(dict(EVIDENCE, contract="GH#1", note="reopened")))
+    r = cli("contracts", "--base", "main", cwd=repo)                # with its evidence changed too, it does
     assert r.stdout.split() == [".agent/contracts/GH#1.yaml", ".agent/contracts/GH#2.yaml"]
+
+
+def test_touching_an_old_contract_is_not_a_work_item(repo):
+    git_repo(repo)
+    add_item(repo, "GH#1", commit=False)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "base")
+    git(repo, "checkout", "-q", "-b", "code")
+    (repo / "src.py").write_text("x = 1\n")
+    (repo / ".agent/contracts/GH#1.yaml").write_text(yaml.safe_dump(dict(CONTRACT, item="GH#1", title="touched")))
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "code and a touched contract")
+    for args in (["gate", "--base", "main", "--no-results"], ["contracts", "--base", "main"]):
+        r = cli(*args, cwd=repo)
+        assert r.returncode == 1 and "adds or changes no contract under .agent/contracts/" in r.stdout + r.stderr, (args, r.stdout)
+    # reopening the item: a failing test added to its contract and its evidence, in the same branch
+    c = copy.deepcopy(CONTRACT)
+    c["item"] = "GH#1"
+    c["criteria"].append({**c["criteria"][0], "id": "C9", "text": "the regression stays fixed"})
+    e = copy.deepcopy(EVIDENCE)
+    e["contract"] = "GH#1"
+    e["criteria"].append({**e["criteria"][0], "id": "C9"})
+    (repo / ".agent/contracts/GH#1.yaml").write_text(yaml.safe_dump(c))
+    (repo / ".agent/evidence/GH#1.yaml").write_text(yaml.safe_dump(e))
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "reopen GH#1")
+    r = cli("contracts", "--base", "main", cwd=repo)
+    assert r.returncode == 0 and r.stdout.split() == [".agent/contracts/GH#1.yaml"], r.stdout + r.stderr
 
 
 def test_a_branch_that_adds_no_contract_fails(repo):

@@ -2,7 +2,7 @@
 
 Files under `.agent/` in the code repo. Each work item has a contract, `.agent/contracts/<item>.yaml`, and an evidence manifest, `.agent/evidence/<item>.yaml`; the file name is the contract's `item` (`GH#42` → `GH#42.yaml`) and the gate refuses any other. They travel with the PR that works the item and stay in the repository afterwards, so two branches never write the same file. The risk rules are repository-wide and owned by humans.
 
-**Which contracts a PR is gated on:** those the branch adds or changes since its merge base with the base branch (`evidence_gate.py contracts --base <base>` lists them). A contract that reached the branch by merging the base is not among them. A PR that adds or changes no contract fails the gate; a fix that reopens an earlier item changes that item's contract, so it is gated on it.
+**Which contracts a PR is gated on:** those the branch adds or changes since its merge base with the base branch (`evidence_gate.py contracts --base <base>` lists them). A contract that reached the branch by merging the base is not among them. A contract the branch changes counts only when the branch also changes its evidence file: touching an old contract, its evidence as it was, is not a work item. A PR that adds no contract and changes none with its evidence fails the gate; a fix that reopens an earlier item adds its failing test to that item's contract and evidence, so it is gated on it.
 
 ## `.agent/contracts/<item>.yaml` — the Definition of Done
 

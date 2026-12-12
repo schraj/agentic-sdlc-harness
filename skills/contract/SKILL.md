@@ -28,7 +28,7 @@ Each work item has its own two files: `.agent/contracts/<item>.yaml` and `.agent
 
 1. Run the tests locally with JUnit output (e.g. `pytest --junitxml=reports/junit.xml`, Playwright's `junit` reporter, `dotnet test --logger junit`).
 2. `evidence_gate.py scaffold --item <item>` writes `.agent/evidence/<item>.yaml` with one entry per criterion (it refuses to overwrite). Fill each entry with the tests, artifacts or notes that prove it. Reference real tests by `path::name`; never cite a test that doesn't exercise the criterion.
-3. `evidence_gate.py gate --junit 'reports/**/*.xml' --base <base branch>` runs the same checks as CI: it gates every contract the branch adds or changes since its merge base with the base branch, and fails when there is none. Fix every failure by adding the missing test or proof, not by weakening the contract. If the contract was wrong, change it openly, say why in the PR, and for full tier ask for sign-off again.
+3. `evidence_gate.py gate --junit 'reports/**/*.xml' --base <base branch>` runs the same checks as CI: it gates every contract the branch adds since its merge base with the base branch, and every one it changes together with its evidence file (a contract changed with its evidence as it was is not a work item), and fails when there is none. To reopen an earlier item, add the failing test to its contract and its evidence in the same branch. Fix every failure by adding the missing test or proof, not by weakening the contract. If the contract was wrong, change it openly, say why in the PR, and for full tier ask for sign-off again.
 4. Commit the manifest (and any artifacts) with the PR.
 
 ## `gate` — in CI
