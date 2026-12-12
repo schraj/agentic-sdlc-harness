@@ -136,7 +136,7 @@ _Used by OTHER_ROLE_SIGN_INS above: the test users, one per role._
 <user names>
 
 ## LEGACY_INSTANCE
-_What the interactive legacy instance is, who starts and resets it, and what the agent may do to it. Where the agent runs legacy itself in Docker, say how to start it (the value may use `{{LEGACY_ENV_REPO}}`)._
+_What the interactive legacy instance is, who starts and resets it, and what the agent may do to it. Where the agent runs legacy itself in Docker, say how to start it (the value may use `{{LEGACY_ENV_REPO}}`). Such a legacy environment publishes every port, the mail catcher's included, on 127.0.0.1 only (`"127.0.0.1:8025:8025"` in its compose file, not `"8025:8025"`): a port published on every interface is open to the network the machine is on._
 **The VM is one mutable machine shared by all your agents.** No other run uses it during this one. The operator resets it before the run. You cannot reset, restart or log into it.
 
 ## LEGACY_RESET

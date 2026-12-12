@@ -4,12 +4,14 @@
 Published as a reference from a working setup; it has not been run from this
 repository as-is.
 
-Usage: req-view.py <app-checkout> <out.html> [--repo owner/name]
+Usage: req-view.py <app-checkout> <out.html> [--repo owner/name] [--commit SHA]
 
 Reads <app>/requirements/requirements.json (epics > features > stories, with
 questions, suspected bugs and discrepancies) and the Playwright specs under
 <app>/e2e/specs (to count the tests that name each story). With --repo it also
-reads the issue list with `gh` so each item links to its issue.
+reads the issue list with `gh` so each item links to its issue. The page names
+the commit of the checkout it was built from (with -dirty if the checkout has
+changes); --commit gives it instead.
 
 Treat the page as private: it carries whatever the requirements carry, which
 for a legacy application usually includes its names and hosts.
@@ -24,6 +26,15 @@ from pathlib import Path
 app = Path(sys.argv[1])
 out = Path(sys.argv[2])
 repo = sys.argv[sys.argv.index("--repo") + 1] if "--repo" in sys.argv else None
+commit = sys.argv[sys.argv.index("--commit") + 1] if "--commit" in sys.argv else None
+if not commit:
+    def _git(*args):
+        r = subprocess.run(["git", "-C", str(app), *args], capture_output=True, text=True)
+        return r.stdout.strip() if r.returncode == 0 else None
+    commit = _git("rev-parse", "--short", "HEAD")
+    if commit and _git("status", "--porcelain"):
+        commit += "-dirty"
+    commit = commit or "unknown (not a git checkout)"
 
 req = json.loads((app / "requirements" / "requirements.json").read_text())
 
@@ -251,6 +262,7 @@ ul.rel, ul.flat {{ list-style:none; padding-left:0; }} ul.rel li, ul.flat li {{ 
 {len(loose_q)} are not tied to a story.</p><ul class="flat">{all_q}</ul></section>
 <section id="bugs" class="hide"><p class="sum">Defects the builders suspect in the legacy application, most severe first.</p><ul class="flat">{all_b}</ul></section>
 <section id="disc" class="hide"><p class="sum">Where the legacy documentation or owner notes disagree with what the code does.</p><ul class="flat">{all_d}</ul></section>
+<footer class="meta">Built from {e(app.name)} at commit {e(commit)}</footer>
 </main><script>
 const $=s=>document.querySelectorAll(s);
 $('nav.tabs button').forEach(b=>b.onclick=()=>{{$('nav.tabs button').forEach(x=>x.classList.toggle('on',x===b));

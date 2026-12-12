@@ -13,7 +13,7 @@ Read first: `${CLAUDE_SKILL_DIR}/references/parity-contract.md` (layout, spec an
 
 ## `init` — once, in the new system's repository
 
-1. `parity.py init` copies `playwright.config.ts`, `e2e/fixtures.ts`, `e2e/drivers/`, the `targets.json` and exceptions templates, and the checks of the new application alone (`playwright.checks.config.ts`, `e2e/checks/`: an accessibility scan of the pages listed in `e2e/checks/pages.ts`, outside the comparison; run it with `npx playwright test -c playwright.checks.config.ts`). Then `npm i -D @playwright/test @axe-core/playwright` and `npx playwright install chromium`.
+1. `parity.py init` copies `playwright.config.ts`, `e2e/fixtures.ts`, `e2e/drivers/`, the `targets.json` and exceptions templates, and the checks of the new application alone (`playwright.checks.config.ts`, `e2e/checks/`: an accessibility scan of the pages listed in `e2e/checks/pages.ts`, outside the comparison; run it with `npx playwright test -c playwright.checks.config.ts`). Run it from the skill's `scripts/`: a copy of the script alone (as `ci/` has it) has no templates beside it and fails unless given `--templates <the skill's templates folder>`. Then `npm i -D @playwright/test @axe-core/playwright` and `npx playwright install chromium`.
 2. Fill `e2e/targets.json`: the legacy system is the `baseline`; give each target its base URL, its test accounts per requirements role, and a `reset` command that restores the seed data. Passwords go in environment variables, never in the file.
 3. Check that each target answers before writing anything.
 

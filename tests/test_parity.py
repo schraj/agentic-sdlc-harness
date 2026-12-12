@@ -262,6 +262,22 @@ def test_init_copies_templates_without_overwriting(tmp_path):
     assert json.loads(template.read_text())["targets"]["legacy"]["baseURLEnv"]
 
 
+def test_init_from_a_copy_of_the_script_alone_fails_until_given_the_templates(tmp_path):
+    # ci_setup.py vendors the script without its templates folder: init must not write nothing and pass
+    alone = tmp_path / "ci" / "parity.py"
+    alone.parent.mkdir()
+    alone.write_text(TOOL.read_text())
+    out = tmp_path / "app"
+    r = subprocess.run([sys.executable, str(alone), "init", "--dir", str(out)], capture_output=True, text=True)
+    assert r.returncode == 1
+    assert "--templates" in r.stderr
+    assert not (out / "playwright.config.ts").exists()
+    r = subprocess.run([sys.executable, str(alone), "init", "--dir", str(out), "--templates", str(TOOL.parents[1] / "templates")],
+                       capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    assert (out / "playwright.config.ts").is_file() and (out / "e2e/fixtures.ts").is_file()
+
+
 def test_run_with_one_target_reports_it_instead_of_comparing(tmp_path):
     (tmp_path / "e2e").mkdir()
     (tmp_path / "e2e/targets.json").write_text(json.dumps({"baseline": "legacy", "targets": {"legacy": {}, "new": {}}}))

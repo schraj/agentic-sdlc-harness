@@ -5,8 +5,9 @@
 # ///
 """Run one E2E suite against several targets and compare the results (see references/parity-contract.md).
 
-  parity.py init [--dir .]                       copy the Playwright config, fixtures, driver interface and
-                                                 targets/exceptions templates (never overwrites)
+  parity.py init [--dir .] [--templates DIR]    copy the Playwright config, fixtures, driver interface and
+                                                 targets/exceptions templates (never overwrites); DIR is the
+                                                 skill's templates folder, needed when this script is a copy
   parity.py run [--targets legacy,new] [--config e2e/targets.json] [--out reports/parity] [--no-reset]
                 [--compare-args "…"] [-- PLAYWRIGHT ARGS]
                                                  per target: reset, then `npx playwright test --project <t>`
@@ -260,10 +261,15 @@ def cmd_compare(a) -> int:
 
 def cmd_init(a) -> int:
     root = Path(a.dir)
-    for src in sorted(TEMPLATES.rglob("*")):
+    templates = Path(a.templates) if a.templates else TEMPLATES
+    if not templates.is_dir() or not any(p.is_file() for p in templates.rglob("*")):
+        print(f"parity.py init: no templates at {templates}. This copy of the script has no templates folder beside it: "
+              "pass --templates <the parity-e2e skill's templates folder>", file=sys.stderr)
+        return 1
+    for src in sorted(templates.rglob("*")):
         if src.is_dir():
             continue
-        dst = root / src.relative_to(TEMPLATES)
+        dst = root / src.relative_to(templates)
         if dst.exists():
             print(f"exists, kept: {dst}")
             continue
@@ -331,6 +337,7 @@ def main(argv=None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("init")
     p.add_argument("--dir", default=".")
+    p.add_argument("--templates", help="the templates folder (default: the one beside this script's folder)")
     p = sub.add_parser("run")
     p.add_argument("--targets")
     p.add_argument("--config", default="e2e/targets.json")
