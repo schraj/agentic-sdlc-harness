@@ -190,7 +190,9 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
     // than were listed, what was left out may be code, so it stands in the list as a file that is not a document.
     const listed = api(`repos/${repo}/pulls/${pr}/files?per_page=100`);
     const files = [...new Set(listed.flatMap((f) => [f.filename, f.previous_filename].filter(Boolean)))];
-    if (Number(p.changed_files) > listed.length) files.push(UNLISTED);
+    // A count that is missing or not a number says nothing about what was left out: taken for code too.
+    const count = p.changed_files;
+    if (!(Number.isInteger(count) || (typeof count === 'string' && /^\s*\d+\s*$/.test(count))) || Number(count) > listed.length) files.push(UNLISTED);
 
     // 1
     const runs = currentCheckRuns(api(`repos/${repo}/commits/${head}/check-runs?per_page=100`),

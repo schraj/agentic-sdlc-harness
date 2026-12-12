@@ -61,12 +61,15 @@ export function legacyPlan({ event, labels = [], changed = [], root = '', everyE
   return { legacy: 'all', specs: [] };
 }
 
-/** Whether GitHub's list of a pull request's files left some out: it says it changes more files than were listed. */
-export const listCut = (changedFiles, listed) => Number(changedFiles) > Number(listed);
+/** Whether GitHub's list of a pull request's files may have left some out: it says it changes more files than were
+ * listed, or its count is missing or not a number (then nothing says the list is whole). */
+const COUNT = /^\s*\d+\s*$/;
+export const listCut = (changedFiles, listed) => !COUNT.test(String(changedFiles ?? '')) || !COUNT.test(String(listed ?? ''))
+  || Number(changedFiles) > Number(listed);
 
 /** The plan. `tiers`: the variable's value; `labels`: the pull request's label names; `files`: every path a pull request
  * touches (an empty list is never taken for documents only); `changedFiles`, `listed`: the pull request's count of its
- * files and how many the list gave (a list that left some out is never taken for documents only). */
+ * files and how many the list gave (a list that left some out, or a count that is missing or not a number, is never taken for documents only). */
 export function e2ePlan({ tiers, event, ref, labels = [], files = [], changed = [], e2eDir = '.', shards = 2, legacyShards = 2,
   legacyEveryPr, changedFiles, listed }) {
   const on = (tiers ?? '').trim() === 'on';
@@ -131,7 +134,7 @@ function main(argv, env) {
     changed: (env.CHANGED ?? '').split('\n').map((l) => l.trim()).filter(Boolean),
     e2eDir: env.E2E_DIR, shards: env.E2E_SHARDS, legacyShards: env.LEGACY_SHARDS, legacyEveryPr: env.LEGACY_EVERY_PR,
     changedFiles: env.PR_CHANGED_FILES, listed: env.LISTED });
-  if (listCut(env.PR_CHANGED_FILES, env.LISTED)) console.error(`checks: the pull request changes ${env.PR_CHANGED_FILES} files and GitHub listed ${env.LISTED}: taken for code`);
+  if (env.EVENT === 'pull_request' && listCut(env.PR_CHANGED_FILES, env.LISTED)) console.error(`checks: the pull request says it changes ${JSON.stringify(env.PR_CHANGED_FILES ?? null)} files and GitHub listed ${JSON.stringify(env.LISTED ?? null)}: taken for code`);
   const out = [
     `tiers=${p.tiers ? 'on' : 'off'}`, `code=${p.code}`, `smoke=${p.smoke}`, `full=${p.full}`, `main-red=${p.mainRed}`, `check-main=${p.checkMain}`,
     `shards=${JSON.stringify(p.shards)}`, `legacy=${p.legacy}`, `legacy-specs=${p.legacySpecs.join(' ')}`,

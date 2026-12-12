@@ -103,7 +103,7 @@ def test_legacy_every_pr_runs_the_whole_legacy_suite_on_every_pull_request_and_p
     for ctx in (PR, MAIN, {"event": "schedule", "ref": "refs/heads/main"}, {"event": "workflow_dispatch", "ref": "refs/heads/main"}):
         p = plan(legacyEveryPr="on", legacyShards=3, **code, **ctx)
         assert (p["legacy"], p["legacySpecs"], p["legacyShards"]) == ("all", [], [1, 2, 3]), ctx
-    assert plan(legacyEveryPr="on", files=["docs/a.md"], **PR)["legacy"] == "none"            # documents only: nothing runs
+    assert plan(legacyEveryPr="on", files=["docs/a.md"], changedFiles=1, listed=1, **PR)["legacy"] == "none"            # documents only: nothing runs
     p = plan(legacyEveryPr="on", changed=["e2e/specs/b.spec.ts"], files=["e2e/specs/b.spec.ts"], **PR)
     assert p["legacy"] == "all"                                                             # the whole suite, not the changed specs
     for setting in (None, "", "off", "true", "ON", "onn"):                                  # exactly `on`, as merge-check.mjs reads it
@@ -131,12 +131,12 @@ def test_plan_command_reads_legacy_every_pr_from_the_workflow(tmp_path):
 
 
 def test_plan_code_is_true_when_a_code_file_is_removed():
-    assert plan(files=["docs/a.md", "AGENTS.md"], **PR)["code"] is False
+    assert plan(files=["docs/a.md", "AGENTS.md"], changedFiles=2, listed=2, **PR)["code"] is False
     assert plan(files=["docs/a.md", "src/gone.ts"], changed=["docs/a.md"], **PR)["code"] is True   # removed: not in `changed`
     for ctx in (MAIN, {"event": "schedule", "ref": "refs/heads/main"}):
         assert plan(files=["docs/a.md"], **ctx)["code"] is True                    # only a pull request can be documents only
     assert plan(files=[], **PR)["code"] is True                                    # no list: never assume documents
-    p = plan(tiers="on", files=["docs/a.md"], labels=["parity-full"], **PR)
+    p = plan(tiers="on", files=["docs/a.md"], labels=["parity-full"], changedFiles=1, listed=1, **PR)
     assert (p["smoke"], p["full"], p["legacy"], p["checkMain"]) == (False, False, "none", False)   # the checks job alone
 
 
@@ -152,7 +152,9 @@ def test_plan_takes_a_pull_request_with_more_files_than_github_lists_for_code():
     # GitHub lists at most a set number of a pull request's files; the pull request says how many it changes
     assert plan(files=["docs/a.md"], changedFiles=3001, listed=3000, **PR)["code"] is True
     assert plan(files=["docs/a.md"], changedFiles=1, listed=1, **PR)["code"] is False
-    for changed, code in (("3001", "true"), ("1", "false")):
+    for missing in (None, "", "many", "1.5"):
+        assert plan(files=["docs/a.md"], changedFiles=missing, listed=1, **PR)["code"] is True, missing
+    for changed, code in (("3001", "true"), ("1", "false"), ("", "true"), ("null", "true"), (" 1 ", "false")):
         r = run_plan({"EVENT": "pull_request", "REF": "refs/pull/7/merge", "FILES": "docs/a.md\n", "LISTED": "1", "PR_CHANGED_FILES": changed})
         assert r.returncode == 0 and f"code={code}\n" in r.stdout, (changed, r.stdout, r.stderr)
     for name in ("ci.yml", "ci-node.yml"):
@@ -166,7 +168,7 @@ DOC_SETS = [["docs/a.md"], ["AGENTS.md", "CLAUDE.md", "FINAL-REPORT.md", "docs/d
 
 
 def test_plan_and_merge_check_agree_on_what_a_document_is():
-    code = js(imp("e2e-plan.mjs", "e2ePlan") + f"console.log(JSON.stringify({json.dumps(DOC_SETS)}.map((files) => e2ePlan({{ event: 'pull_request', files }}).code)));")
+    code = js(imp("e2e-plan.mjs", "e2ePlan") + f"console.log(JSON.stringify({json.dumps(DOC_SETS)}.map((files) => e2ePlan({{ event: 'pull_request', files, changedFiles: files.length, listed: files.length }}).code)));")
     reviewed = mc(f"console.log(JSON.stringify({json.dumps(DOC_SETS)}.map(needsReviewerApproval)));", MERGE_GATE="1")
     assert code == reviewed == [False, False, True, True, True, True, True, True, False]
     assert js(imp("e2e-plan.mjs", "DOCUMENTS") + "console.log(JSON.stringify(DOCUMENTS));") == ["docs/", "AGENTS.md", "CLAUDE.md", "FINAL-REPORT.md"]
@@ -1237,7 +1239,8 @@ def merge_state(files, checks=None, legacy="skipped", labels=(), reviews=None, s
         runs.append({"name": name, "id": 90, "status": "completed", "conclusion": legacy, "check_suite": {"id": 100}})
     api = {
         "repos/o/r": {"default_branch": "main"},
-        "repos/o/r/pulls/7": {"head": {"sha": HEAD_SHA}, "base": {"sha": BASE_SHA, "ref": "main"}, "labels": [{"name": l} for l in labels]},
+        "repos/o/r/pulls/7": {"head": {"sha": HEAD_SHA}, "base": {"sha": BASE_SHA, "ref": "main"}, "labels": [{"name": l} for l in labels],
+                              "changed_files": len(files)},
         "repos/o/r/pulls/7/files?per_page=100": [f if isinstance(f, dict) else {"filename": f} for f in files],
         f"repos/o/r/commits/{HEAD_SHA}/check-runs?per_page=100": {"check_runs": runs},
         f"repos/o/r/actions/runs?head_sha={HEAD_SHA}&per_page=100": {"workflow_runs": [{"id": 10, "workflow_id": 7, "check_suite_id": 100}]},
@@ -2003,4 +2006,14 @@ def test_merge_check_takes_a_pull_request_with_more_files_than_github_lists_for_
     status, out = merge_check(state)
     assert status == 1 and "has no APPROVED review" in out and "backend: no run on the head commit" in out, out
     state["api"]["repos/o/r/pulls/7"]["changed_files"] = 1
+    assert merge_check(state)[0] == 0
+    # a count that is missing or not a number says nothing about what was left out: code
+    for count in (None, "many", "", "1.5", [1], "DELETE"):
+        if count == "DELETE":
+            del state["api"]["repos/o/r/pulls/7"]["changed_files"]
+        else:
+            state["api"]["repos/o/r/pulls/7"]["changed_files"] = count
+        status, out = merge_check(state)
+        assert status == 1 and "backend: no run on the head commit" in out, (count, out)
+    state["api"]["repos/o/r/pulls/7"]["changed_files"] = "1"
     assert merge_check(state)[0] == 0

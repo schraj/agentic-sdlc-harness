@@ -120,7 +120,8 @@ __SETUP_BUN__      - run: __PM_INSTALL__
             # decided on all of them. The spec selection reads the paths that still exist.
             FILES=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)')
             CHANGED=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[] | select(.status != "removed") | .filename')
-            # GitHub lists a capped number of files: more changed than listed is taken for code (ci/e2e-plan.mjs).
+            # GitHub lists a capped number of files: more changed than listed, or a count (PR_CHANGED_FILES) that is
+            # missing or not a number, is taken for code (ci/e2e-plan.mjs).
             LISTED=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename' | grep -c . || true)
             export FILES CHANGED LISTED
           fi
