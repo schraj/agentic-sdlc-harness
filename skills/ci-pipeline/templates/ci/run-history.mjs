@@ -1,27 +1,35 @@
-// The whole-suite history of main, read from this workflow's own runs (the ci-pipeline skill, "Two tiers"). Used by
-// ci/red-main-issue.mjs and ci/red-main-report.mjs. A run counts by its `e2e-full` shard jobs only: green when every
-// shard succeeded; red when a shard failed in its tests or its build; nothing when a shard failed in a step named
-// `infra: …` (the environment did not start: an infrastructure failure, not a result), or was cancelled or skipped.
+// The history of main, read from this workflow's own runs (the ci-pipeline skill, "Two tiers"). Used by
+// ci/red-main-issue.mjs and ci/red-main-report.mjs. A run is red when any of its jobs failed (or timed out) outside a
+// step named `infra: …`: a unit job, the plan, a shard of the whole suite, the legacy suite. A job that failed in an
+// `infra: …` step (the environment did not start: an infrastructure failure, not a result) says nothing. The alarm's
+// own job, `main-red`, is left out. A run is green when no job failed and every `e2e-full` shard succeeded; anything
+// else (a shard cancelled or skipped, an infrastructure failure, no shard at all) is nothing.
 // Needs `gh` (actions: read) and, for commit counts, the full git history. Writes nothing to the repository.
 import { execFileSync } from 'node:child_process';
 
 export const WORKFLOW = process.env.CI_WORKFLOW ?? 'ci.yml';
 export const FULL_JOB = /^e2e-full\b/;
+export const ALARM_JOB = 'main-red';
 export const INFRA_STEP = /^infra:/;
 
 const sh = (cmd, args, opts = {}) => execFileSync(cmd, args, { encoding: 'utf8', maxBuffer: 64 << 20, ...opts }).trim();
 export const gh = (...args) => sh('gh', args);
 export const git = (...args) => sh('git', args);
 
+/** A job that failed outside an `infra: …` step: a result, not the environment. */
+export const infraFailure = (j) => (j.steps ?? []).some((s) => INFRA_STEP.test(s.name) && ['failure', 'cancelled', 'timed_out'].includes(s.conclusion));
+const failedJob = (j) => j.name !== ALARM_JOB && (j.conclusion === 'failure' || j.conclusion === 'timed_out');
+
+/** The jobs of a run that failed outside an `infra: …` step (the alarm's own job left out), by name. */
+export const failedJobs = (jobs) => jobs.filter((j) => failedJob(j) && !infraFailure(j)).map((j) => j.name);
+
 /** 'green' | 'red' | null from a run's jobs ({ name, conclusion, steps: [{ name, conclusion }] }). */
-export function suiteOutcome(jobs) {
-  const full = jobs.filter((j) => FULL_JOB.test(j.name));
-  if (!full.length) return null;
-  const failed = full.filter((j) => j.conclusion === 'failure' || j.conclusion === 'timed_out');
-  const infra = (j) => (j.steps ?? []).some((s) => INFRA_STEP.test(s.name) && ['failure', 'cancelled', 'timed_out'].includes(s.conclusion));
-  if (failed.some((j) => !infra(j))) return 'red';
+export function runOutcome(jobs) {
+  const failed = jobs.filter(failedJob);
+  if (failed.some((j) => !infraFailure(j))) return 'red';
   if (failed.length) return null;
-  return full.every((j) => j.conclusion === 'success') ? 'green' : null;
+  const full = jobs.filter((j) => FULL_JOB.test(j.name));
+  return full.length && full.every((j) => j.conclusion === 'success') ? 'green' : null;
 }
 
 /** Waiting apart from working for one run: minutes queued before its first job started, and minutes of work after. */
@@ -41,11 +49,11 @@ export function readRuns({ limit = 200, branch = 'main' } = {}) {
   if (branch) args.push('--branch', branch);
   return JSON.parse(gh(...args)).map((r) => {
     const jobs = JSON.parse(gh('run', 'view', String(r.databaseId), '--json', 'jobs')).jobs ?? [];
-    return { id: r.databaseId, sha: r.headSha, branch: r.headBranch, event: r.event, createdAt: r.createdAt, outcome: suiteOutcome(jobs), times: runTimes(r, jobs) };
+    return { id: r.databaseId, sha: r.headSha, branch: r.headBranch, event: r.event, createdAt: r.createdAt, outcome: runOutcome(jobs), times: runTimes(r, jobs) };
   }).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
 }
 
-/** The runs on main that say something about the whole suite. */
+/** The runs on main that say something: red, or green with the whole suite. */
 export const isMainRun = (r) => r.event !== 'pull_request' && r.branch === 'main' && !!r.outcome;
 export const mainRuns = (opts) => readRuns(opts).filter(isMainRun);
 

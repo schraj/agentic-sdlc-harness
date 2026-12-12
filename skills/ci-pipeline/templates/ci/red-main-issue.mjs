@@ -1,12 +1,12 @@
 #!/usr/bin/env node
 // The red-main item, with two tiers on (the ci-pipeline skill, "Two tiers"): one open issue "BROKEN: main is red at
-// <sha>" while the whole suite is red on main.
+// <sha>" while main is red: a run on main in which any job failed outside an `infra: …` step (ci/run-history.mjs).
 //
 //   node ci/red-main-issue.mjs alarm --sha <sha> --run-id <id> --suite success|failure [--junit <file>...] [--dry-run]
-//       run by the `main-red` job after the whole suite on main. failure: open the item, or update the open one; it
-//       lists the failing tests, the last green commit (from this workflow's run history), the commits since with their
+//       run by the `main-red` job after the unit jobs, the plan and the whole suite on main. failure: open the item, or
+//       update the open one; it lists the failed jobs, the failing tests, the last green commit (from this workflow's run history), the commits since with their
 //       pull requests, and the ci/find-culprit.sh command, and is assigned to the author of the newest merged pull
-//       request among them. A failure in an `infra: …` step opens nothing (infrastructure, not a result).
+//       request among them. A job that failed in an `infra: …` step opens nothing (infrastructure, not a result).
 //       success: close the open item with a comment naming this run, when this commit contains the red one.
 //   node ci/red-main-issue.mjs check [--labels '<JSON list>']
 //       run on every pull request: exit 1 while an item is open, unless the pull request carries the label `fixes-main`.
@@ -16,23 +16,27 @@
 import { readFileSync, existsSync, appendFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { culpritCommand, failedTests, gh, git, lastGreen, mainRuns, newestAuthor, suiteOutcome } from './run-history.mjs';
+import { culpritCommand, failedJobs, failedTests, gh, git, lastGreen, mainRuns, newestAuthor, runOutcome } from './run-history.mjs';
 
 export const TITLE_PREFIX = 'BROKEN: main is red at ';
 export const FIX_LABEL = 'fixes-main';
 const MARK = /<!-- red-main-sha: ([0-9a-f]{40}) -->/;
 
-/** The item's body. `commits`: [{ sha, subject, prs: [{ number, author }] }], newest first. */
-export function issueBody({ sha, runUrl, failures, green, commits, assignee }) {
+/** The item's body. `jobs`: the names of the jobs that failed; `commits`: [{ sha, subject, prs: [{ number, author }] }],
+ * newest first. */
+export function issueBody({ sha, runUrl, jobs = [], failures, green, commits, assignee }) {
   const lines = [
     `<!-- red-main-sha: ${sha} -->`,
-    `The whole E2E suite failed on \`main\` at ${sha} ([run](${runUrl})). **Merge nothing but the fix** (a pull request ` +
-      `labelled \`${FIX_LABEL}\`) until a whole-suite run on \`main\` passes; that run closes this item.`,
+    `A run on \`main\` failed at ${sha} ([run](${runUrl})). **Merge nothing but the fix** (a pull request ` +
+      `labelled \`${FIX_LABEL}\`) until a run on \`main\` passes with the whole suite; that run closes this item.`,
     assignee ? `Assigned to @${assignee}, author of the newest pull request merged in the range.` : '',
+    '',
+    `## Failed jobs (${jobs.length})`,
+    ...jobs.map((j) => `- ${j}`),
     '',
     `## Failing tests (${failures.length})`,
     ...(failures.length ? failures.map((f) => `- \`${f.file}\` › ${f.title}`)
-      : ['No failed test in the shards\' reports: a shard failed outside its tests (build, time-out). See the run.']),
+      : ['No failed test in the reports of the whole suite: a job failed outside its tests (a build, a unit job, the plan, a time-out). See the failed jobs and the run.']),
     '',
     '## Last green',
     green ? `${green.sha} ([run](${green.url}), ${green.createdAt})` : 'No green whole-suite run of main in the history read: search from the oldest commit you trust.',
@@ -77,16 +81,16 @@ function alarm(opt, junit, dry) {
     for (const item of openItems()) {
       const red = itemSha(item.body);
       if (red && !isAncestor(red, sha)) { say(`#${item.number} stays open: ${sha.slice(0, 10)} does not contain the red commit ${red.slice(0, 10)}`); continue; }
-      const note = `The whole suite passed on \`main\` at ${sha} ([run](${runUrl})). Closing: merging may resume.`;
+      const note = `A run on \`main\` passed at ${sha}, the whole suite with it ([run](${runUrl})). Closing: merging may resume.`;
       if (!dry) gh('issue', 'close', String(item.number), '--comment', note);
       say(`${dry ? 'would close' : 'closed'} #${item.number}: ${note}`);
     }
     return 0;
   }
 
-  const outcome = suiteOutcome(JSON.parse(gh('run', 'view', runId, '--json', 'jobs')).jobs ?? []);
-  if (outcome !== 'red') {
-    say(`The whole suite did not give a result at ${sha.slice(0, 10)}: a shard failed in an \`infra:\` step (the environment did not start). ` +
+  const jobs = JSON.parse(gh('run', 'view', runId, '--json', 'jobs')).jobs ?? [];
+  if (runOutcome(jobs) !== 'red') {
+    say(`The run did not give a result at ${sha.slice(0, 10)}: a job failed in an \`infra:\` step (the environment did not start). ` +
       'An infrastructure failure, not a red main: no item opened. The next run on main decides.');
     return 0;
   }
@@ -102,7 +106,7 @@ function alarm(opt, junit, dry) {
   });
   const assignee = newestAuthor(commits.flatMap((c) => c.prs));
   const title = `${TITLE_PREFIX}${sha.slice(0, 10)}`;
-  const body = issueBody({ sha, runUrl, failures, green, commits, assignee });
+  const body = issueBody({ sha, runUrl, jobs: failedJobs(jobs), failures, green, commits, assignee });
   if (dry) { console.log(`${title}\n\n${body}`); return 0; }
 
   const open = openItems()[0];

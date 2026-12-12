@@ -98,6 +98,67 @@ def test_legacy_runs_on_schedule_label_or_suite_change_and_only_the_changed_spec
     assert plan(shards="4", **PR)["shards"] == [1, 2, 3, 4]
 
 
+def test_legacy_every_pr_runs_the_whole_legacy_suite_on_every_pull_request_and_push_to_main():
+    code = {"files": ["src/x.ts"], "changed": ["src/x.ts"]}
+    for ctx in (PR, MAIN, {"event": "schedule", "ref": "refs/heads/main"}, {"event": "workflow_dispatch", "ref": "refs/heads/main"}):
+        p = plan(legacyEveryPr="on", legacyShards=3, **code, **ctx)
+        assert (p["legacy"], p["legacySpecs"], p["legacyShards"]) == ("all", [], [1, 2, 3]), ctx
+    assert plan(legacyEveryPr="on", files=["docs/a.md"], **PR)["legacy"] == "none"            # documents only: nothing runs
+    p = plan(legacyEveryPr="on", changed=["e2e/specs/b.spec.ts"], files=["e2e/specs/b.spec.ts"], **PR)
+    assert p["legacy"] == "all"                                                             # the whole suite, not the changed specs
+    for setting in (None, "", "off", "true", "ON", "onn"):                                  # exactly `on`, as merge-check.mjs reads it
+        assert plan(legacyEveryPr=setting, **code, **PR)["legacy"] == "none", setting
+        assert plan(legacyEveryPr=setting, **MAIN)["legacy"] == "none", setting
+    assert plan(legacyEveryPr=" on\n", **code, **PR)["legacy"] == "all"
+
+
+def test_a_pull_request_that_runs_the_whole_legacy_suite_runs_the_whole_new_suite_for_the_comparison():
+    # the comparison reads e2e-full's reports: with the tiers on, a pull request that runs all of legacy runs all of new
+    p = plan(tiers="on", legacyEveryPr="on", files=["src/x.ts"], **PR)
+    assert (p["smoke"], p["full"], p["legacy"], p["checkMain"]) == (False, True, "all", True)
+    p = plan(tiers="on", files=["e2e/drivers/x.ts"], changed=["e2e/drivers/x.ts"], **PR)
+    assert (p["smoke"], p["full"], p["legacy"]) == (False, True, "all")
+    p = plan(tiers="on", files=["e2e/specs/a.spec.ts"], changed=["e2e/specs/a.spec.ts"], **PR)
+    assert (p["smoke"], p["full"], p["legacy"]) == (True, False, "changed")                 # changed specs alone are not compared
+
+
+def test_plan_command_reads_legacy_every_pr_from_the_workflow(tmp_path):
+    out = tmp_path / "out"
+    r = run_plan({"EVENT": "push", "REF": "refs/heads/main", "LEGACY_EVERY_PR": "on", "LEGACY_SHARDS": "2", "GITHUB_OUTPUT": str(out)})
+    assert r.returncode == 0, r.stderr
+    assert "legacy=all\n" in out.read_text() and "legacy-shards=[1,2]\n" in out.read_text()
+    assert "every pull request and every push to main" in r.stderr
+
+
+def test_plan_code_is_true_when_a_code_file_is_removed():
+    assert plan(files=["docs/a.md", "AGENTS.md"], **PR)["code"] is False
+    assert plan(files=["docs/a.md", "src/gone.ts"], changed=["docs/a.md"], **PR)["code"] is True   # removed: not in `changed`
+    for ctx in (MAIN, {"event": "schedule", "ref": "refs/heads/main"}):
+        assert plan(files=["docs/a.md"], **ctx)["code"] is True                    # only a pull request can be documents only
+    assert plan(files=[], **PR)["code"] is True                                    # no list: never assume documents
+    p = plan(tiers="on", files=["docs/a.md"], labels=["parity-full"], **PR)
+    assert (p["smoke"], p["full"], p["legacy"], p["checkMain"]) == (False, False, "none", False)   # the checks job alone
+
+
+def test_a_file_renamed_into_docs_is_code_for_the_plan():
+    # the workflow passes a renamed file's old name beside its new one (previous_filename)
+    assert plan(files=["docs/orders.ts", "src/orders.ts"], **PR)["code"] is True
+    for name in ("ci.yml", "ci-node.yml"):
+        wf = (ROOT / "skills/ci-pipeline/templates/workflows" / name).read_text()
+        assert """--jq '.[] | .filename, (.previous_filename // empty)'""" in wf, name
+
+
+DOC_SETS = [["docs/a.md"], ["AGENTS.md", "CLAUDE.md", "FINAL-REPORT.md", "docs/decisions/DR-01.md"], ["README.md"], ["docs/a.md", "src/x.ts"],
+            ["e2e/parity-exceptions.yaml"], ["documents/x.md"], ["web/AGENTS.md"], ["ci/merge-check.mjs"], ["docs/ci/x.md"]]
+
+
+def test_plan_and_merge_check_agree_on_what_a_document_is():
+    code = js(imp("e2e-plan.mjs", "e2ePlan") + f"console.log(JSON.stringify({json.dumps(DOC_SETS)}.map((files) => e2ePlan({{ event: 'pull_request', files }}).code)));")
+    reviewed = mc(f"console.log(JSON.stringify({json.dumps(DOC_SETS)}.map(needsReviewerApproval)));", MERGE_GATE="1")
+    assert code == reviewed == [False, False, True, True, True, True, True, True, False]
+    assert js(imp("e2e-plan.mjs", "DOCUMENTS") + "console.log(JSON.stringify(DOCUMENTS));") == ["docs/", "AGENTS.md", "CLAUDE.md", "FINAL-REPORT.md"]
+
+
 def run_plan(env, *args):
     return subprocess.run(["node", str(CI / "e2e-plan.mjs"), *args], capture_output=True, text=True,
                           env={"PATH": os.environ["PATH"], **env})
@@ -109,7 +170,7 @@ def test_plan_command_writes_outputs_and_summary_and_refuses_a_bad_shard_count(t
                   "CHANGED": "e2e/specs/a.spec.ts\n", "E2E_DIR": ".", "E2E_SHARDS": "3",
                   "GITHUB_OUTPUT": str(out), "GITHUB_STEP_SUMMARY": str(summary)})
     assert r.returncode == 0, r.stderr
-    assert out.read_text() == ("tiers=on\nsmoke=true\nfull=false\nmain-red=false\ncheck-main=true\nshards=[1,2,3]\n"
+    assert out.read_text() == ("tiers=on\ncode=true\nsmoke=true\nfull=false\nmain-red=false\ncheck-main=true\nshards=[1,2,3]\n"
                                "legacy=changed\nlegacy-specs=e2e/specs/a.spec.ts\nlegacy-shards=[1]\n")
     assert "two tiers on" in summary.read_text()
     assert run_plan({"EVENT": "push", "REF": "refs/heads/main", "E2E_SHARDS": "0"}).returncode != 0
@@ -218,18 +279,25 @@ def job(name, conclusion, failed_step=None):
     return {"name": name, "conclusion": conclusion, "steps": steps}
 
 
-def test_suite_outcome_counts_shards_only_and_an_infrastructure_failure_says_nothing():
-    f = imp("run-history.mjs", "suiteOutcome") + "const o = (jobs) => suiteOutcome(jobs);\n"
+def test_run_outcome_any_failed_job_is_red_and_an_infrastructure_failure_says_nothing():
+    f = imp("run-history.mjs", "runOutcome") + "const o = (jobs) => runOutcome(jobs);\n"
     cases = {
-        "green": [job("e2e-full (1)", "success"), job("e2e-full (2)", "success"), job("parity-legacy (1)", "failure", "tests")],
+        "green": [job("backend", "success"), job("e2e-full (1)", "success"), job("e2e-full (2)", "success")],
         "red": [job("e2e-full (1)", "success"), job("e2e-full (2)", "failure", "tests")],
+        "backend": [job("backend", "failure", "tests"), job("e2e-full (1)", "success"), job("e2e-full (2)", "success")],
+        "legacy": [job("e2e-full (1)", "success"), job("e2e-full (2)", "success"), job("parity-legacy (1)", "failure", "tests")],
+        "plan": [job("checks", "failure", "tests")],
+        "timed out": [job("frontend", "timed_out"), job("e2e-full (1)", "success")],
         "infra": [job("e2e-full (1)", "success"), job("e2e-full (2)", "failure", "infra")],
+        "infra elsewhere": [job("backend", "failure", "infra"), job("e2e-full (1)", "success")],
         "both": [job("e2e-full (1)", "failure", "infra"), job("e2e-full (2)", "failure", "tests")],
         "cancelled": [job("e2e-full (1)", "success"), job("e2e-full (2)", "cancelled")],
+        "alarm itself": [job("e2e-full (1)", "success"), job("main-red", "failure", "tests")],
         "none": [job("backend", "success")],
     }
     got = js(f + f"const c = {json.dumps(cases)}; console.log(JSON.stringify(Object.fromEntries(Object.entries(c).map(([k, v]) => [k, o(v)]))));")
-    assert got == {"green": "green", "red": "red", "infra": None, "both": "red", "cancelled": None, "none": None}
+    assert got == {"green": "green", "red": "red", "backend": "red", "legacy": "red", "plan": "red", "timed out": "red",
+                   "infra": None, "infra elsewhere": None, "both": "red", "cancelled": None, "alarm itself": "green", "none": None}
 
 
 def test_last_green_red_spells_failed_tests_culprit_command_author_and_times():
@@ -364,7 +432,7 @@ def test_alarm_with_no_green_run_and_an_account_that_cannot_be_assigned(gh, tmp_
     assert len(creates) == 2 and "--assignee" not in creates[1]
     body = creates[1][creates[1].index("--body") + 1]
     assert "Not assigned: @builder-b could not be assigned." in body
-    assert "No green whole-suite run of main" in body and "a shard failed outside its tests" in body
+    assert "No green whole-suite run of main" in body and "a job failed outside its tests" in body
     assert f"ci/find-culprit.sh <LAST_GREEN_SHA> {c2} -- <failing spec files>" in body
 
 
@@ -388,6 +456,18 @@ def test_a_pass_closes_the_item_naming_the_run_but_only_from_a_commit_that_conta
     assert "https://github.example/o/r/actions/runs/10" in close[close.index("--comment") + 1]
     r, calls = gh(repo, {**state, "issues": [item(5, c2)]}, "alarm", "--sha", c1, "--run-id", "10", "--suite", "success")
     assert not any(c[:2] == ["issue", "close"] for c in calls) and "stays open" in r.stdout
+
+
+def test_alarm_opens_the_item_for_a_failed_job_outside_the_suite_and_names_the_job(gh, tmp_path):
+    repo, green, c1, c2, junit, state = history(tmp_path)
+    state["jobs"]["9"] = [job("backend", "failure", "tests"), job("e2e-full (1)", "success"), job("e2e-full (2)", "success"),
+                          {"name": "main-red", "conclusion": None, "steps": []}]
+    r, calls = gh(repo, state, "alarm", "--sha", c2, "--run-id", "9", "--suite", "failure")
+    assert r.returncode == 0, r.stderr
+    create = next(c for c in calls if c[:2] == ["issue", "create"])
+    body = create[create.index("--body") + 1]
+    assert f"<!-- red-main-sha: {c2} -->" in body and "## Failed jobs (1)" in body and "- backend" in body
+    assert "No failed test in the reports" in body and "main-red" not in body
 
 
 def test_an_infrastructure_failure_opens_nothing(gh, tmp_path):
@@ -941,12 +1021,12 @@ def test_approvals_ask_github_for_a_file_by_its_path_from_the_root_whatever_the_
 # Rule 1 (the required checks on the head), rule 2 (the legacy job), rules 5 and 6 (which files call for the reviewer's
 # approval, and what a gate change may carry), then the command line against a stand-in `gh`.
 
-SOURCE_CHECKS = "backend,frontend,lint,e2e,parity,design-changes"   # a pipeline with a lint job that compares on every pull request
+SOURCE_CHECKS = "backend,frontend,lint,checks,e2e,parity"   # a pipeline with a lint job that compares on every pull request
 
 
 def mc(code: str, **env):
     """Run a snippet that imports merge-check.mjs under the given settings and prints one JSON value."""
-    names = "REQUIRED_CHECKS, besideGates, changesSuite, checkRunProblems, currentCheckRuns, gateStatus, isGate, needsReviewerApproval"
+    names = "REQUIRED_CHECKS, besideGates, changesSuite, checkRunProblems, currentCheckRuns, gateStatus, isGate, needsReviewerApproval, requiredChecks"
     r = subprocess.run(["node", "--input-type=module", "-e", f"import {{ {names} }} from {json.dumps((CI / 'merge-check.mjs').as_uri())};\n{code}"],
                        capture_output=True, text=True, env=gate_env(**env))
     assert r.returncode == 0, r.stderr
@@ -1007,10 +1087,10 @@ def test_merge_check_paths_follow_the_settings():
 
 
 def test_merge_check_requires_the_checks_the_templates_run_on_every_pull_request_or_the_ones_the_setting_names():
-    assert mc("console.log(JSON.stringify(REQUIRED_CHECKS));") == ["backend", "frontend", "e2e", "evidence-gate", "design-changes"]
+    assert mc("console.log(JSON.stringify(REQUIRED_CHECKS));") == ["backend", "frontend", "checks", "e2e", "evidence-gate"]
     assert mc("console.log(JSON.stringify(REQUIRED_CHECKS));", REQUIRED_CHECKS=SOURCE_CHECKS) == \
-        ["backend", "frontend", "lint", "e2e", "parity", "design-changes"]              # exactly these: no evidence gate
-    assert mc("console.log(JSON.stringify(REQUIRED_CHECKS));", REQUIRED_CHECKS=" ") == ["backend", "frontend", "e2e", "evidence-gate", "design-changes"]
+        ["backend", "frontend", "lint", "checks", "e2e", "parity"]                      # exactly these: no evidence gate
+    assert mc("console.log(JSON.stringify(REQUIRED_CHECKS));", REQUIRED_CHECKS=" ") == ["backend", "frontend", "checks", "e2e", "evidence-gate"]
 
 
 PASS_JS = "const HEAD = 'abcdef1234567890'; const pass = (name, id = 1) => ({ name, id, status: 'completed', conclusion: 'success' });\n"
@@ -1114,14 +1194,14 @@ def merge_state(files, checks=None, legacy="skipped", labels=(), reviews=None, s
     """What GitHub holds for pull request 7 of o/r: its files, its head's check runs (one workflow run), and main.
     Unless `reviews` is given (`()` for none), the reviewer has approved the head."""
     reviews = [APPROVED_ON_HEAD] if reviews is None else reviews
-    names = checks if checks is not None else ["backend", "frontend", "e2e", "evidence-gate", "design-changes"]
+    names = checks if checks is not None else ["backend", "frontend", "checks", "e2e", "evidence-gate"]
     runs = [{"name": n, "id": i + 1, "status": "completed", "conclusion": "success", "check_suite": {"id": 100}} for i, n in enumerate(names)]
     if legacy:
         name = "parity-legacy" if legacy == "skipped" else "parity-legacy (1)"     # a skipped matrix job reports under its bare name
         runs.append({"name": name, "id": 90, "status": "completed", "conclusion": legacy, "check_suite": {"id": 100}})
     api = {
         "repos/o/r/pulls/7": {"head": {"sha": HEAD_SHA}, "base": {"sha": BASE_SHA}, "labels": [{"name": l} for l in labels]},
-        "repos/o/r/pulls/7/files?per_page=100": [{"filename": f} for f in files],
+        "repos/o/r/pulls/7/files?per_page=100": [f if isinstance(f, dict) else {"filename": f} for f in files],
         f"repos/o/r/commits/{HEAD_SHA}/check-runs?per_page=100": {"check_runs": runs},
         f"repos/o/r/actions/runs?head_sha={HEAD_SHA}&per_page=100": {"workflow_runs": [{"id": 10, "workflow_id": 7, "check_suite_id": 100}]},
         "repos/o/r/actions/workflows/ci.yml/runs?event=schedule&branch=main&status=completed&per_page=20": {"workflow_runs": list(scheduled)},
@@ -1155,7 +1235,7 @@ def merge_check(tmp_path):
 def test_merge_check_command_lets_a_green_pull_request_merge_and_says_why_another_may_not(merge_check):
     status, out = merge_check(merge_state(["src/orders.ts"]))
     assert status == 0 and f"#7 may merge (head {HEAD_SHA[:7]}): every rule holds" in out, out
-    status, out = merge_check(merge_state(["src/orders.ts"], checks=["backend", "frontend", "e2e", "design-changes"]))
+    status, out = merge_check(merge_state(["src/orders.ts"], checks=["backend", "frontend", "checks", "e2e"]))
     assert status == 1 and "#7 may NOT merge" in out and f"evidence-gate: no run on the head commit {HEAD_SHA[:7]} (required)" in out
     assert merge_check(merge_state(["src/orders.ts"]), "seven")[0] == 2
     # main is red, and the last scheduled run failed on something other than infrastructure
@@ -1201,6 +1281,51 @@ def test_merge_check_command_holds_every_change_but_documents_to_the_reviewers_a
     # documents alone need no review
     status, out = merge_check(merge_state(["docs/system-design.md", "docs/decisions/DR-01.md", "AGENTS.md", "CLAUDE.md", "FINAL-REPORT.md"], reviews=()))
     assert status == 0 and "every rule holds" in out, out
+
+
+def test_merge_check_asks_a_document_pull_request_for_the_checks_job_only(merge_check):
+    docs = ["docs/system-design.md", "AGENTS.md"]
+    status, out = merge_check(merge_state(docs, checks=["checks"], reviews=()))
+    assert status == 0 and "every rule holds" in out, out
+    status, out = merge_check(merge_state(docs, checks=[], reviews=()))
+    assert status == 1 and f"checks: no run on the head commit {HEAD_SHA[:7]} (required)" in out
+    assert "backend" not in out and "e2e:" not in out
+    assert mc("console.log(JSON.stringify([requiredChecks(['docs/a.md']), requiredChecks(['docs/a.md', 'src/x.ts'])]));") == \
+        [["checks"], ["backend", "frontend", "checks", "e2e", "evidence-gate"]]
+    # a pipeline that runs the whole legacy suite on every pull request runs it on code: documents need none
+    assert merge_check(merge_state(docs, checks=["checks"], reviews=()), LEGACY_EVERY_PR="on")[0] == 0
+
+
+def test_merge_check_refuses_a_code_pull_request_whose_code_jobs_were_skipped(merge_check):
+    state = merge_state(["src/orders.ts"], checks=["checks", "backend", "frontend", "e2e", "evidence-gate"])
+    for run_ in state["api"][f"repos/o/r/commits/{HEAD_SHA}/check-runs?per_page=100"]["check_runs"]:
+        if run_["name"] != "checks":
+            run_["conclusion"] = "skipped"                  # a plan that called a code pull request documents only
+    status, out = merge_check(state)
+    assert status == 1 and all(f"{n}: skipped (required)" in out for n in ("backend", "frontend", "e2e", "evidence-gate")), out
+
+
+def test_a_file_renamed_into_docs_is_code_for_the_merge_check(merge_check):
+    renamed = {"filename": "docs/orders.ts", "previous_filename": "src/orders.ts", "status": "renamed"}
+    status, out = merge_check(merge_state([renamed], checks=["checks"], reviews=()))
+    assert status == 1 and "backend: no run on the head commit" in out and "has no APPROVED review" in out, out
+    assert merge_check(merge_state([{"filename": "docs/b.md", "previous_filename": "docs/a.md"}], checks=["checks"], reviews=()))[0] == 0
+
+
+def test_merge_check_refuses_an_approval_followed_by_changes_requested_on_the_head(merge_check):
+    approved = APPROVED_ON_HEAD
+    changes = {**approved, "state": "CHANGES_REQUESTED"}
+    refusal = f"the pull request changes more than documents and has no APPROVED review on {HEAD_SHA[:7]} by {REVIEWER}"
+    for reviews, latest in (([approved, changes], "CHANGES_REQUESTED"), ([approved, {**approved, "state": "DISMISSED"}], "DISMISSED"),
+                            ([approved, changes, {**approved, "state": "COMMENTED"}], "CHANGES_REQUESTED")):
+        status, out = merge_check(merge_state(["src/orders.ts"], reviews=reviews))
+        assert status == 1 and refusal in out and f"(the reviewer's latest review on it is {latest})" in out, (reviews, out)
+    # the latest review that is not a plain comment decides; a comment after an approval leaves it standing
+    for reviews in ([changes, approved], [approved, {**approved, "state": "COMMENTED"}],
+                    [approved, {**changes, "commit_id": "c" * 40}],                      # changes asked on an older commit
+                    [approved, {**changes, "user": {"login": AGENT}}]):                  # by someone who is not the reviewer
+        status, out = merge_check(merge_state(["src/orders.ts"], reviews=reviews))
+        assert status == 0, (reviews, out)
 
 
 def test_merge_check_command_holds_a_gate_change_to_the_reviewers_approval_on_the_head_and_to_nothing_else(merge_check):
@@ -1257,7 +1382,7 @@ def test_merge_check_on_github_takes_its_lists_from_the_script_whatever_the_envi
                 "UNREVIEWED_PATHS": "e2e/"}
     assert mc(code, **loosened) == [["backend"], False, True, False, ["ci/x.sh"]]                                # by hand: the settings are read
     assert mc(code, MERGE_GATE="1", **loosened) == \
-        [["backend", "frontend", "e2e", "evidence-gate", "design-changes"], True, False, True, ["src/x.ts"]]     # on GitHub: they are not
+        [["backend", "frontend", "checks", "e2e", "evidence-gate"], True, False, True, ["src/x.ts"]]     # on GitHub: they are not
     # where the suite lives is the workflow's to say, and is read
     assert mc("console.log(JSON.stringify(changesSuite(['web/e2e/specs/a.spec.ts'])));", MERGE_GATE="1", E2E_DIR="web") is True
 
@@ -1330,3 +1455,143 @@ def test_merge_check_on_github_takes_the_reviewers_logins_from_the_workflow_and_
     status, out = merge_check(state, "--all-open", "--status", MERGE_GATE="1", REVIEWER_LOGINS=REVIEWER)
     assert status == 1 and "#7 could not be judged" in out and [w[3:] for w in writes(tmp_path)][0][1] == "state=error"
 
+
+
+# --- junit-check.mjs: a skipped, inverted, empty or missing report fails its job -------------------------------------
+
+JUNIT_PASSED = '<testcase classname="a.test.ts" name="passes" time="0.1"></testcase>'
+JUNIT_FAILED = '<testcase classname="a.test.ts" name="fails" time="0.1"><failure message="x"/></testcase>'
+JUNIT_SKIPPED = '<testcase classname="a.test.ts" name="is skipped" time="0"><skipped/></testcase>'
+JUNIT_SKIPPED_TOO = '<testcase classname="a.test.ts" name="is skipped too" time="0">\n  <skipped message="todo"></skipped>\n</testcase>'
+# What Playwright's JUnit reporter writes for `test.fail()` and for the annotation `{ type: 'fail' }`.
+JUNIT_INVERTED = ('<testcase name="is inverted" classname="a.spec.ts" time="0.002">\n<properties>\n<property name="fail" value="">\n'
+                  '</property>\n</properties>\n</testcase>')
+
+
+def junit_report(tmp_path, name, cases):
+    f = tmp_path / name
+    f.write_text(f'<?xml version="1.0"?>\n<testsuites><testsuite name="s" tests="{len(cases)}">{"".join(cases)}</testsuite></testsuites>\n')
+    return str(f)
+
+
+def junit_check(*args):
+    r = subprocess.run(["node", str(CI / "junit-check.mjs"), *args], capture_output=True, text=True)
+    return r.returncode, r.stdout + r.stderr
+
+
+def test_junit_check_passes_a_report_of_passing_tests(tmp_path):
+    status, out = junit_check(junit_report(tmp_path, "ok.xml", [JUNIT_PASSED, JUNIT_PASSED]))
+    assert status == 0, out
+
+
+def test_junit_check_fails_a_skipped_test_and_names_it(tmp_path):
+    for case in (JUNIT_SKIPPED, JUNIT_SKIPPED_TOO):
+        status, out = junit_check(junit_report(tmp_path, "skip.xml", [JUNIT_PASSED, case]))
+        assert status == 1 and "skipped test" in out and "is skipped" in out, out
+
+
+def test_junit_check_fails_a_report_with_no_test_unless_an_empty_shard_is_allowed(tmp_path):
+    empty = junit_report(tmp_path, "empty.xml", [])
+    assert junit_check(empty)[0] == 1
+    assert junit_check("--allow-empty", empty)[0] == 0
+    assert junit_check("--allow-empty", junit_report(tmp_path, "skip2.xml", [JUNIT_SKIPPED]))[0] == 1   # still no skipped test
+
+
+def test_junit_check_counts_reports_together_and_fails_a_missing_one_even_where_empty_is_allowed(tmp_path):
+    assert junit_check(junit_report(tmp_path, "one.xml", [JUNIT_PASSED]), junit_report(tmp_path, "none.xml", []))[0] == 0
+    missing = str(tmp_path / "missing.xml")
+    for status, out in (junit_check(missing), junit_check("--allow-empty", missing),
+                        junit_check("--allow-empty", junit_report(tmp_path, "two.xml", [JUNIT_PASSED]), missing)):
+        assert status == 1 and "missing.xml: no such report" in out, out
+    assert junit_check()[0] == 2                                                         # no report named: usage
+
+
+def test_junit_check_fails_an_inverted_test_and_names_it_even_where_empty_is_allowed(tmp_path):
+    for args in ([], ["--allow-empty"]):
+        status, out = junit_check(*args, junit_report(tmp_path, "inverted.xml", [JUNIT_PASSED, JUNIT_INVERTED]))
+        assert status == 1 and "inverted test" in out and "is inverted" in out, out
+
+
+def test_junit_check_leaves_a_failed_test_to_the_test_runner(tmp_path):
+    assert junit_check(junit_report(tmp_path, "failed.xml", [JUNIT_FAILED]))[0] == 0
+
+
+# --- test-switch-check.mjs: a test switched off in the source is refused ---------------------------------------------
+
+SWITCHED_OFF = [
+    "import { it } from 'vitest';\nit.skip('a', () => {});",
+    "import { it } from 'vitest';\nit.only('a', () => {});",
+    "import { it } from 'vitest';\nit.todo('a');",
+    "import { describe } from 'vitest';\ndescribe.skip('a', () => {});",
+    "import { it } from 'vitest';\nit.skipIf(true)('a', () => {});",
+    "import { it } from 'vitest';\nit.runIf(false)('a', () => {});",
+    "import { it } from 'vitest';\nit.fails('a', () => {});",
+    "import { it } from 'vitest';\nit['skip']('a', () => {});",
+    "import { it } from 'vitest';\nit('a', (ctx) => { ctx.skip(); });",
+    "import { test } from '@playwright/test';\ntest.describe.skip('a', () => {});",
+    "import { test } from '@playwright/test';\ntest.fixme('a', async () => {});",
+    "import { test } from '@playwright/test';\ntest('a', async () => { test.skip(true, 'why'); });",
+    "import { it } from 'vitest';\nit('a', { skip: true }, () => {});",
+    "import { it } from 'vitest';\nit('a', { 'only': true }, () => {});",
+    "import { it } from 'vitest';\nit('a', { todo: true }, () => {});",
+    "import { it } from 'vitest';\nit('a', { fails: true }, () => {});",
+    "import { describe } from 'vitest';\ndescribe.only('a', () => {});",
+    "import { it } from 'vitest';\nconst { fails } = it;\nfails('a', () => {});",
+    "import { it } from 'vitest';\nconst { skip: off } = it;\noff('a', () => {});",
+    "import { it } from 'vitest';\nit[`fails`]('a', () => {});",
+    "import { it } from 'vitest';\nit[`skip`]('a', () => {});",
+    "import { test } from '@playwright/test';\ntest('a', async () => { test.fail(); });",
+    "import { test } from '@playwright/test';\ntest.fail('a', async () => {});",
+    "import { test } from '@playwright/test';\ntest('a', { annotation: { type: 'fail' } }, async () => {});",
+    "import { test } from '@playwright/test';\ntest('a', { annotation: [{ type: 'issue' }, { type: 'skip' }] }, async () => {});",
+    "import { test } from '@playwright/test';\ntest('a', { annotation: { type: 'fixme', description: 'later' } }, async () => {});",
+]
+SWITCHED_ON = [
+    "import { describe, it } from 'vitest';\ndescribe('a', () => { it('b', () => {}); });",
+    "import { test } from '@playwright/test';\nconst row = { a: 1 };\n"
+    "test('a', { annotation: { type: 'issue', description: 'x' } }, async () => { console.log(row[`a`]); });",
+]
+
+
+def switch_check(*args, cwd=None):
+    r = subprocess.run(["node", str(CI / "test-switch-check.mjs"), *args], capture_output=True, text=True, cwd=cwd)
+    return r.returncode, r.stdout + r.stderr
+
+
+def test_switch_check_refuses_each_form(tmp_path):
+    for where in ("packages/core/test/unit/x.test.ts", "apps/web/test/x.ts", "e2e/checks/x.spec.ts", "src/orders.spec.mjs"):
+        for i, code in enumerate(SWITCHED_OFF):
+            f = tmp_path / str(i) / where
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_text(code)
+            status, out = switch_check(str(tmp_path / str(i)))
+            assert status == 1 and "a test is never switched off" in out and f"{where}:" in out, (where, code, out)
+    found = js(imp("test-switch-check.mjs", "switchedOff") + f"console.log(JSON.stringify({json.dumps(SWITCHED_OFF)}.map((c) => switchedOff(c, 'x.test.ts').length)));")
+    assert all(found), found
+    lines = js(imp("test-switch-check.mjs", "switchedOff") + "console.log(JSON.stringify(switchedOff(\"it('a', () => {});\\nconst { fails } = it;\", 'x.test.ts')));")
+    assert [h["line"] for h in lines] == [2]                                             # each place is named by its line
+
+
+def test_switch_check_passes_ordinary_tests_and_reads_only_test_files(tmp_path):
+    for i, code in enumerate(SWITCHED_ON):
+        (tmp_path / "test").mkdir(exist_ok=True)
+        (tmp_path / "test" / f"ok{i}.test.ts").write_text(code)
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/pager.ts").write_text("export const page = (q) => q.skip(10).take(5);\n")   # not a test file
+    (tmp_path / "node_modules/x/test").mkdir(parents=True)
+    (tmp_path / "node_modules/x/test/a.test.js").write_text("it.skip('a', () => {});\n")         # not the repository's
+    status, out = switch_check(cwd=tmp_path)
+    assert status == 0 and "2 test file(s), none switched off" in out, out
+    assert switch_check("--all", cwd=tmp_path)[0] == 2
+
+
+def test_switch_check_refuses_a_skipped_dotnet_test_and_passes_the_shipped_suite_templates(tmp_path):
+    cs = tmp_path / "backend/tests/App.Tests/OrdersTests.cs"
+    cs.parent.mkdir(parents=True)
+    cs.write_text('public class OrdersTests {\n  [Fact]\n  public void A() {}\n  [Fact(Skip = "later")]\n  public void B() {}\n}\n')
+    status, out = switch_check(str(tmp_path))
+    assert status == 1 and "OrdersTests.cs:4:" in out, out
+    cs.write_text('public class OrdersTests {\n  [Fact]\n  public void A() { var p = new Page { Skip = 10 }; }\n}\n')
+    assert switch_check(str(tmp_path))[0] == 0, "an object initialiser is not an attribute"
+    status, out = switch_check(str(ROOT / "skills/parity-e2e/templates"))
+    assert status == 0, out                                                             # the scaffold's own suite is not refused

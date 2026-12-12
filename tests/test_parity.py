@@ -234,6 +234,18 @@ def test_cli_compare_exit_codes(tmp_path):
     assert run("--result", "legacy=l.xml", "--result", "new=bad.xml").returncode == 1
 
 
+def test_a_comparison_of_no_tests_fails(tmp_path):
+    (tmp_path / "l.xml").write_text(junit({}))
+    (tmp_path / "n.xml").write_text(junit({}))
+    (tmp_path / "one.xml").write_text(junit({SAME: "passed"}))
+    run = lambda *a: subprocess.run([sys.executable, str(TOOL), "compare", *a], capture_output=True, text=True,
+                                    cwd=tmp_path)
+    empty = run("--result", "legacy=l.xml", "--result", "new=n.xml", "--summary", "s.md")
+    assert empty.returncode == 1 and "No test was compared" in empty.stdout
+    assert "Parity: FAILED" in (tmp_path / "s.md").read_text()
+    assert run("--result", "legacy=one.xml", "--result", "new=one.xml").returncode == 0      # one test in parity passes
+
+
 def test_init_copies_templates_without_overwriting(tmp_path):
     (tmp_path / "e2e").mkdir()
     (tmp_path / "e2e/targets.json").write_text("{}")

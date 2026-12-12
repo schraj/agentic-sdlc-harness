@@ -1,4 +1,5 @@
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -101,7 +102,7 @@ def test_install_alone_names_the_missing_skills(tmp_path):
 
 NODE_ARGS = ["--backend", "node", "--backend-dir", "apps/api", "--frontend-dir", "apps/web", "--frontend-dist", "apps/web/dist"]
 CI_SCRIPTS = ("e2e-plan.mjs", "select-pr-specs.mjs", "run-history.mjs", "red-main-issue.mjs", "red-main-report.mjs",
-              "time-budget.mjs", "find-culprit.sh",
+              "time-budget.mjs", "find-culprit.sh", "junit-check.mjs", "test-switch-check.mjs",
               "design-change-check.mjs", "check-exception-approvals.py", "merge-check.mjs")
 
 
@@ -130,17 +131,19 @@ def test_both_variants_carry_the_two_modes_the_alarm_and_the_one_e2e_check(tmp_p
         wf = (repo / ".github/workflows/ci.yml").read_text()
         assert "__" not in wf.replace("__PROCESS", ""), variant
         assert "E2E_TIERS: ${{ vars.E2E_TIERS }}" in wf and "node ci/e2e-plan.mjs --gate" in wf
-        assert "fromJSON(needs.e2e-plan.outputs.shards)" in wf and "--shard ${{ matrix.shard }}/${{ strategy.job-total }}" in wf
+        assert "fromJSON(needs.checks.outputs.shards)" in wf and "--shard ${{ matrix.shard }}/${{ strategy.job-total }}" in wf
         assert "node ci/red-main-issue.mjs check" in wf and "node ci/red-main-issue.mjs alarm" in wf
         assert "issues: write          # the item itself; this job only" in wf
-        # the E2E jobs need only the plan: they do not wait for the unit jobs
+        # the E2E jobs need only the checks job, which plans them: they do not wait for the unit jobs
         for j in ("e2e-smoke", "e2e-full"):
-            assert f"  {j}:\n    needs: [e2e-plan]\n" in wf, (variant, j)
+            assert f"  {j}:\n    needs: [checks]\n" in wf, (variant, j)
         # runs on main are never cancelled or queued behind each other
         assert "cancel-in-progress: ${{ github.event_name == 'pull_request' }}" in wf and "github.run_id" in wf
-        # the merge gates: the design-change check on every pull request, and in the parity job the reviewer's approval
-        # of every exception and pending allowance before the comparison that reads them
-        assert "  design-changes:\n    if: ${{ github.event_name == 'pull_request' }}\n" in wf, variant
+        # the merge gates: the design-change check on every pull request (a step of the checks job), and in the parity job
+        # the reviewer's approval of every exception and pending allowance before the comparison that reads them
+        design = job_text(wf, "checks").split("- name: the design changes are logged\n")[1]
+        assert design.startswith("        if: ${{ github.event_name == 'pull_request' }}\n"), variant
+        assert "\n  design-changes:\n" not in wf and "\n  e2e-plan:\n" not in wf and "e2e-plan" not in wf.replace("ci/e2e-plan.mjs", ""), variant
         assert 'node ci/design-change-check.mjs --base "$BASE" --head "$HEAD"' in wf, variant
         assert "REQUIRE_CLASSES: ${{ vars.DESIGN_CLASSES_REQUIRED }}" in wf, variant
         # the gates read the reviewer's logins from the secret alone: a variable can be set by more accounts
@@ -153,7 +156,7 @@ def test_both_variants_carry_the_two_modes_the_alarm_and_the_one_e2e_check(tmp_p
         assert "__" not in gate.replace("__PROCESS", "") and "__" not in trigger.replace("__PROCESS", ""), variant
         assert "node ci/merge-check.mjs --all-open --status" in gate and 'MERGE_GATE: "1"' in gate
         assert "workflows: [ci, merge-gate-trigger]" in gate and "pull_request_target" not in gate.split("\non:")[1]
-        assert "types: [labeled, unlabeled]" in trigger
+        assert "types: [labeled, unlabeled]" not in trigger                    # a label starts ci.yml, whose end starts the gate
         assert "\n  pull_request:" not in gate and "pull_request_review" not in gate.split("\non:\n")[1], variant
         assert "ref: \"${{ github.event.repository.default_branch }}\"" in gate and "statuses: write" in gate
         assert "REVIEWER_LOGINS: ${{ secrets.REVIEWER_LOGINS }}" in gate and "vars.REVIEWER_LOGINS" not in gate
@@ -162,7 +165,7 @@ def test_both_variants_carry_the_two_modes_the_alarm_and_the_one_e2e_check(tmp_p
             r = subprocess.run(["actionlint", ".github/workflows/merge-gate.yml", ".github/workflows/merge-gate-trigger.yml"],
                                cwd=repo, capture_output=True, text=True)
             assert r.returncode == 0, (variant, r.stdout)
-        parity = wf[wf.index("\n  parity:\n"):wf.index("\n  design-changes:\n")]
+        parity = job_text(wf, "parity")
         approvals = parity.index('ci/check-exception-approvals.py "$E2E_DIR/e2e/parity-exceptions.yaml" "$E2E_DIR/e2e/pending-allowed.yaml"')
         assert approvals < parity.index("parity.py"), variant
         assert "--exceptions e2e/parity-exceptions.yaml --pending-allowed e2e/pending-allowed.yaml" in parity, variant
@@ -209,3 +212,131 @@ def test_both_workflow_templates_fail_a_whole_suite_that_has_no_tests_though_an_
         assert "if: ${{ matrix.shard == 1 }}" in step, name                  # once per run
         assert 'npx playwright test --project new --list > "$RUNNER_TEMP/suite-list.txt" ||' in step and "--pass-with-no-tests" not in step.split("run: |")[1].split("working-directory")[0], name
         assert "grep -Eq '^Total: [1-9][0-9]* tests? in '" in step and step.count("exit 1") == 2, name
+
+
+def job_text(wf: str, name: str) -> str:
+    """One job of a workflow template, from its key to the next job's key."""
+    rest = wf[wf.index(f"\n  {name}:\n") + 1:]
+    m = re.search(r"\n  [\w-]+:\n", rest)
+    return rest[:m.start()] if m else rest
+
+
+def test_both_templates_check_every_report():
+    for name in ("ci.yml", "ci-node.yml"):
+        wf = (ROOT / "skills/ci-pipeline/templates/workflows" / name).read_text()
+        for job, check in (("backend", "node ci/junit-check.mjs reports/backend/"),
+                           ("frontend", "node ci/junit-check.mjs reports/frontend/junit.xml"),
+                           ("e2e-smoke", "node ci/junit-check.mjs reports/e2e/junit.xml"),
+                           ("e2e-full", "node ci/junit-check.mjs --allow-empty reports/e2e-full/new-${{ matrix.shard }}.xml"),
+                           ("e2e-full", "node ci/junit-check.mjs reports/e2e-full/checks.xml"),
+                           ("parity-legacy", "node ci/junit-check.mjs --allow-empty reports/parity/legacy-${{ matrix.shard }}.xml")):
+            text = job_text(wf, job)
+            assert check in text, (name, job, check)
+        # the accessibility scan writes a report, refuses .only, and is checked without --allow-empty
+        full = job_text(wf, "e2e-full")
+        scan = full[full.index("- name: accessibility scan"):]
+        assert "playwright.checks.config.ts --forbid-only --reporter list,junit" in scan, name
+        assert 'PLAYWRIGHT_JUNIT_OUTPUT_FILE: "${{ github.workspace }}/reports/e2e-full/checks.xml"' in scan, name
+        # every report a test step writes is checked: no JUnit output without a check of it
+        for out in ("reports/backend/", "reports/frontend/junit.xml", "reports/e2e/junit.xml", "reports/e2e-full/new-", "reports/parity/legacy-"):
+            assert f"junit-check.mjs {out}" in wf or f"junit-check.mjs --allow-empty {out}" in wf, (name, out)
+        # the plan job reads every test file for a test switched off, so it checks out the whole tree
+        plan = job_text(wf, "checks")
+        assert "node ci/test-switch-check.mjs" in plan and "sparse-checkout" not in plan, name
+
+
+def test_both_templates_raise_the_alarm_on_any_failed_job_on_main():
+    for name in ("ci.yml", "ci-node.yml"):
+        alarm = job_text((ROOT / "skills/ci-pipeline/templates/workflows" / name).read_text(), "main-red")
+        needs = alarm.split("needs: [")[1].split("]")[0].split(", ")
+        assert {"backend", "frontend", "e2e-full", "checks"} <= set(needs), (name, needs)
+        assert "contains(needs.*.result, 'failure')" in alarm.split("if:")[1].split("\n")[0], name
+        assert "SUITE: ${{ contains(needs.*.result, 'failure') && 'failure' || 'success' }}" in alarm, name
+
+
+def load_ci_setup():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("ci_setup", TOOL)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+RUN_URL = "https://github.com/o/app/actions/runs/{}"
+
+
+def test_check_flags_a_step_with_no_proof(tmp_path):
+    make_app(tmp_path)
+    run(tmp_path, "install", *ARGS)
+    steps = load_ci_setup().proof_steps((tmp_path / ".github/workflows/ci.yml").read_text())
+    jobs = {j for j, _ in steps}
+    assert {"backend", "frontend", "checks", "e2e-smoke", "e2e-full", "parity-legacy", "parity", "deploy"} <= jobs, jobs
+    labels = [s for _, s in steps]
+    assert 'dotnet restore "$BACKEND_SOLUTION"' in labels and "the suite has tests" in labels and "start the app" in labels
+    assert not any(s.startswith("infra:") for s in labels)                       # the environment's steps are not the code's
+    assert not any("Infrastructure failure" in s or "infrastructure::" in s for s in labels)   # a report of a failure cannot fail
+    assert not any("time-budget" in s or s.endswith("|| true") for s in labels)    # nor can a step that reports by design
+    proofs = tmp_path / "docs/ci-step-proofs.md"
+    proofs.parent.mkdir()
+
+    def write(rows):
+        proofs.write_text("# CI step proofs\n\n| Job | Step | Break | Red run |\n|---|---|---|---|\n" + "".join(
+            f"| {j} | `{s.replace('|', chr(92) + '|')}` | broke it | [run]({url}) |\n" for j, s, url in rows))
+
+    def problems():
+        out = run(tmp_path, "check", "--step-proofs", "docs/ci-step-proofs.md").stdout
+        return [l for l in out.splitlines() if "ci-step-proofs" in l and l.startswith("error:")]
+
+    assert any("missing" in l for l in problems())                                # no file: every step is unproven
+    write([(j, s, RUN_URL.format(i)) for i, (j, s) in enumerate(steps)])
+    assert problems() == []
+    write([(j, s, RUN_URL.format(i)) for i, (j, s) in enumerate(steps) if (j, s) != ("backend", 'dotnet restore "$BACKEND_SOLUTION"')])
+    assert problems() == ['error: docs/ci-step-proofs.md: job backend, step `dotnet restore "$BACKEND_SOLUTION"`: no proof that it can fail '
+                          '(a row: job, step, the break made, the URL of the red run)']
+    write([(j, s, RUN_URL.format(i) if j != "frontend" else "a red run") for i, (j, s) in enumerate(steps)])
+    assert problems() and all("frontend" in l and "URL" in l for l in problems())
+    # without the option the check is as before
+    assert "ci-step-proofs" not in run(tmp_path, "check").stdout
+
+
+def test_gate_workflows_filter_what_starts_them():
+    wf = ROOT / "skills/ci-pipeline/templates/workflows"
+    gate, trigger = (wf / "merge-gate.yml").read_text(), (wf / "merge-gate-trigger.yml").read_text()
+    cond = job_text(gate, "merge-gate").split("if:")[1].split("\n")[0]
+    # a pipeline run that a newer one replaced, and a push to main (its red-main item starts the gate), start nothing
+    assert "github.event.workflow_run.conclusion != 'cancelled'" in cond and "github.event.workflow_run.event != 'push'" in cond
+    assert "startsWith(github.event.issue.title, 'BROKEN: main is red')" in cond
+    assert "cancel-in-progress: false" in gate and "group: merge-gate\n" in gate        # one serial group, never cancelled
+    # labels start ci.yml, whose end starts the gate: the trigger listens to reviews only, and not to plain comments
+    on = trigger.split("\non:\n")[1].split("\npermissions:")[0]
+    assert "pull_request_review:" in on and "pull_request:" not in on.replace("pull_request_review:", "")
+    assert "if: ${{ github.event.action == 'dismissed' || github.event.review.state != 'commented' }}" in job_text(trigger, "review-arrived")
+
+
+def test_document_pull_requests_run_the_checks_job_alone():
+    for name in ("ci.yml", "ci-node.yml"):
+        wf = (ROOT / "skills/ci-pipeline/templates/workflows" / name).read_text()
+        checks = job_text(wf, "checks")
+        assert "if:" not in checks.split("steps:")[0], name                              # it always runs: the design lives in docs/
+        assert "code: ${{ steps.plan.outputs.code }}" in checks and "fetch-depth: 0" in checks, name
+        for job in ("backend", "frontend", "e2e-smoke", "e2e-full", "e2e", "evidence-gate"):
+            head = job_text(wf, job).split("steps:")[0]
+            assert "checks" in head.split("needs:")[1].split("\n")[0], (name, job)
+            assert "needs.checks.outputs.code == 'true'" in head.split("if:")[1].split("\n")[0], (name, job)
+        # the spec selection still reads only the paths that exist
+        assert """select(.status != "removed") | .filename""" in checks, name
+
+
+def test_the_pipeline_and_the_merge_gate_agree_on_legacy_every_pr(tmp_path):
+    line = '  # LEGACY_EVERY_PR: "on"'
+    for name in ("ci.yml", "ci-node.yml", "merge-gate.yml"):
+        assert line in (ROOT / "skills/ci-pipeline/templates/workflows" / name).read_text(), name
+    make_app(tmp_path)
+    run(tmp_path, "install", *ARGS)
+    wf, gate = tmp_path / ".github/workflows/ci.yml", tmp_path / ".github/workflows/merge-gate.yml"
+    assert "LEGACY_EVERY_PR" not in run(tmp_path, "check").stdout
+    wf.write_text(wf.read_text().replace(line, line.replace("# ", "")))          # the pipeline runs legacy on every event...
+    out = run(tmp_path, "check").stdout
+    assert "error: LEGACY_EVERY_PR is on in ci.yml and off in merge-gate.yml" in out, out
+    gate.write_text(gate.read_text().replace(line, line.replace("# ", "")))      # ...and the rule asks for it on every pull request
+    assert "LEGACY_EVERY_PR" not in run(tmp_path, "check").stdout
