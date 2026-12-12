@@ -176,6 +176,16 @@ def add_item(repo: Path, item: str, commit=True):
         git(repo, "commit", "-q", "-m", item)
 
 
+def reopen(repo: Path, item: str, *, criterion="C9", evidence_for=None):
+    """Reopen an item: a criterion added to its contract, and an entry for it (or for `evidence_for`) in its evidence."""
+    c = yaml.safe_load((repo / f".agent/contracts/{item}.yaml").read_text())
+    c["criteria"].append({**CONTRACT["criteria"][0], "id": criterion, "text": "the regression stays fixed"})
+    e = yaml.safe_load((repo / f".agent/evidence/{item}.yaml").read_text())
+    e["criteria"].append({"id": evidence_for or criterion, "evidence": [{"test": "tests/test_orders.py::test_other"}]})
+    (repo / f".agent/contracts/{item}.yaml").write_text(yaml.safe_dump(c))
+    (repo / f".agent/evidence/{item}.yaml").write_text(yaml.safe_dump(e))
+
+
 def test_two_branches_add_contracts_and_merge_without_conflict(repo):
     git_repo(repo)
     git(repo, "add", "-A")
@@ -198,7 +208,10 @@ def test_two_branches_add_contracts_and_merge_without_conflict(repo):
     r = cli("contracts", "--base", "main", cwd=repo)                # a change to an old contract alone does not count
     assert r.stdout.split() == [".agent/contracts/GH#2.yaml"]
     (repo / ".agent/evidence/GH#1.yaml").write_text(yaml.safe_dump(dict(EVIDENCE, contract="GH#1", note="reopened")))
-    r = cli("contracts", "--base", "main", cwd=repo)                # with its evidence changed too, it does
+    r = cli("contracts", "--base", "main", cwd=repo)                # nor with its evidence touched: no criterion changed
+    assert r.stdout.split() == [".agent/contracts/GH#2.yaml"]
+    reopen(repo, "GH#1")
+    r = cli("contracts", "--base", "main", cwd=repo)                # a new criterion with its evidence counts
     assert r.stdout.split() == [".agent/contracts/GH#1.yaml", ".agent/contracts/GH#2.yaml"]
 
 
@@ -228,6 +241,74 @@ def test_touching_an_old_contract_is_not_a_work_item(repo):
     git(repo, "commit", "-q", "-m", "reopen GH#1")
     r = cli("contracts", "--base", "main", cwd=repo)
     assert r.returncode == 0 and r.stdout.split() == [".agent/contracts/GH#1.yaml"], r.stdout + r.stderr
+
+
+def changed_item_repo(repo, change):
+    """main holds item GH#1; branch `w` adds code and applies `change(repo)`. The contracts `contracts --base main` lists."""
+    git_repo(repo)
+    add_item(repo, "GH#1", commit=False)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "base")
+    git(repo, "checkout", "-q", "-b", "w")
+    (repo / "src.py").write_text("x = 1\n")
+    change(repo)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "w")
+    r = cli("contracts", "--base", "main", cwd=repo)
+    return r.stdout.split() if r.returncode == 0 else []
+
+
+def append(path: Path, text: str):
+    path.write_text(path.read_text() + text)
+
+
+def test_a_changed_contract_counts_only_when_a_criterion_and_its_evidence_change(repo, tmp_path):
+    contract, evidence = Path(".agent/contracts/GH#1.yaml"), Path(".agent/evidence/GH#1.yaml")
+
+    def comments(r):                                                # a comment in both files
+        append(r / contract, "# touched\n"); append(r / evidence, "# touched\n")
+
+    def mode(r):                                                    # a comment in the contract, a mode change of the evidence
+        append(r / contract, "# t\n"); (r / evidence).chmod(0o755)
+
+    def deleted(r):                                                 # the evidence deleted
+        append(r / contract, "# t\n"); (r / evidence).unlink()
+
+    def evidence_only(r):
+        append(r / evidence, "# t\n")
+
+    def text_changed_evidence_same(r):                              # a criterion changed, its evidence as it was
+        c = yaml.safe_load((r / contract).read_text()); c["criteria"][0]["text"] = "reworded"
+        (r / contract).write_text(yaml.safe_dump(c)); append(r / evidence, "# t\n")
+
+    def text_changed_with_evidence(r):                              # a criterion changed, and its evidence gains an entry
+        c = yaml.safe_load((r / contract).read_text()); c["criteria"][0]["text"] = "reworded"
+        e = yaml.safe_load((r / evidence).read_text()); e["criteria"][0]["evidence"].append({"test": "tests/test_orders.py::test_other"})
+        (r / contract).write_text(yaml.safe_dump(c)); (r / evidence).write_text(yaml.safe_dump(e))
+
+    def evidence_for_another_id(r):                                 # a new criterion, but evidence gained for another one
+        reopen(r, "GH#1", criterion="C9", evidence_for="AC1")
+
+    def yml(r):                                                     # a contract under another extension
+        (r / ".agent/contracts/GH#1.yml").write_text((r / contract).read_text())
+
+    for change, want in ((comments, []), (mode, []), (deleted, []), (evidence_only, []), (text_changed_evidence_same, []),
+                         (evidence_for_another_id, []), (yml, []),
+                         (text_changed_with_evidence, [str(contract)]), (lambda r: reopen(r, "GH#1"), [str(contract)])):
+        where = tmp_path / change.__name__
+        where.mkdir()
+        os.chdir(where)
+        assert changed_item_repo(where, change) == want, change.__name__
+
+
+def test_a_renamed_contract_is_a_new_item_left_to_the_reviewer(repo):
+    def rename(r):
+        for folder, key in ((".agent/contracts", "item"), (".agent/evidence", "contract")):
+            doc = yaml.safe_load((r / folder / "GH#1.yaml").read_text())
+            doc[key] = "GH#9"
+            (r / folder / "GH#9.yaml").write_text(yaml.safe_dump(doc))
+            (r / folder / "GH#1.yaml").unlink()
+    assert changed_item_repo(repo, rename) == [".agent/contracts/GH#9.yaml"]
 
 
 def test_a_branch_that_adds_no_contract_fails(repo):
@@ -349,3 +430,25 @@ def test_a_cited_test_is_not_matched_by_stem_across_files():
     # a classname with no path and no extension (a module or class name) is still matched by its stem
     assert eg.test_result([{**unit[0], "classname": "tests.test_login"}], "tests/test_login.py", "signs in") == "passed"
     assert eg.test_result([{**unit[0], "classname": "App.Tests.LoginTests"}], "backend/tests/LoginTests.cs", "signs in") == "passed"
+
+
+def test_a_report_names_the_cited_file_or_its_module():
+    """Cases of an independent re-check of path matching (those it agreed with)."""
+    def c(file, classname):
+        return {"file": file, "classname": classname}
+    for case, path, want in (
+        (c("", "login.test.ts"), "e2e/specs/login.spec.ts", False),
+        (c("", "web/src/login.spec.ts"), "e2e/specs/login.spec.ts", False),
+        (c("", "e2e/specs/login.spec.ts"), "e2e/specs/login.spec.ts", True),
+        (c("/home/runner/work/r/r/e2e/specs/login.spec.ts", "x"), "e2e/specs/login.spec.ts", True),
+        (c("", "tests.test_orders"), "tests/test_orders.py", True),
+        (c("", "App.Tests.OrdersTests"), "tests/App.Tests/OrdersTests.cs", True),
+        (c("", "login.test.tsx"), "src/login.spec.tsx", False),
+        (c("", "a/login.spec.ts"), "login.spec.ts", True),
+        (c("", "xlogin.spec.ts"), "e2e/login.spec.ts", False),
+        (c("", "chromium › login.spec.ts"), "e2e/specs/other.spec.ts", False),
+        (c("", "com.app.LoginTest"), "src/test/java/com/app/LoginTest.java", True),
+        (c("e2e\\specs\\login.spec.ts", ""), "e2e/specs/login.spec.ts", True),
+        (c("src/other.py", "tests.test_orders"), "tests/test_orders.py", False),
+    ):
+        assert eg.path_matches(case, path) == want, (case, path)

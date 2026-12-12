@@ -59,8 +59,8 @@ runs:
         EVIDENCE: ${{ inputs.evidence }}
       run: |
         # One line per contract: <contract path><TAB><evidence path>. With no `contract` input, the contracts the pull
-        # request adds since its merge base, or changes with its evidence; none fails here (a pull request the gate runs on
-        # is a work item).
+        # request adds since its merge base, or reopens (a criterion gained or changed, and an evidence entry for it); none
+        # fails here (a pull request the gate runs on is a work item).
         list="$RUNNER_TEMP/evidence-gate-contracts.tsv"
         if [ -n "$CONTRACT" ]; then
           printf '%s\t%s\n' "$CONTRACT" "${EVIDENCE:-.agent/evidence/$(basename "$CONTRACT")}" > "$list"

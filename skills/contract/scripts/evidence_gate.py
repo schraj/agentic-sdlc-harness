@@ -15,13 +15,14 @@ evidence is the file of the same name under .agent/evidence/ unless --evidence s
   evidence_gate.py scaffold (--item ITEM | --contract PATH) [--evidence PATH]
                                                        evidence skeleton, one entry per criterion
   evidence_gate.py contracts --base REF                the contracts the branch adds or changes since the merge base
-                                                       (a changed one only with its evidence changed too)
+                                                       (a changed one only with a criterion and its evidence)
   evidence_gate.py gate [--item ITEM | --contract PATH] [--evidence PATH] [--risk …] [--junit GLOB ...]
                         [--no-results] [--base REF | --changed FILE ...] [--signoff LOGIN] [--summary FILE]
 
 gate with --base and no --item or --contract gates every contract the branch adds or changes since the merge base
 with `base`, and fails when there is none: a pull request that adds or changes no contract has no work item. A
-changed contract counts only when the branch also changes its evidence file: touching an old contract is no work item.
+changed contract counts only when it gains or changes a criterion and the evidence file gains an entry for that
+criterion: touching an old contract is no work item.
 contracts fails the same way. gate fails (exit 1) when a contract is invalid or its file name is not its item,
 a criterion has no evidence or less than its tier and its own `evidence` list require, a cited test file or
 artifact doesn't exist, a cited test has no passing result in the JUnit reports (every case of a parametrised
@@ -164,11 +165,54 @@ def changed_files(base: str) -> list[str]:
     return sorted({f for f in files if f})
 
 
+def git_yaml(rev: str, path: str):
+    """A YAML file as it is at `rev`, or None when it is not there or not YAML."""
+    r = subprocess.run(["git", "show", f"{rev}:{path}"], capture_output=True, text=True)
+    if r.returncode:
+        return None
+    try:
+        return yaml.safe_load(r.stdout)
+    except yaml.YAMLError:
+        return None
+
+
+def file_yaml(path: str):
+    try:
+        return yaml.safe_load(Path(path).read_text(encoding="utf-8")) if Path(path).is_file() else None
+    except yaml.YAMLError:
+        return None
+
+
+def by_id(doc) -> dict:
+    """The criteria of a contract or an evidence file by id."""
+    crit = doc.get("criteria") if isinstance(doc, dict) else None
+    return {str(c["id"]): c for c in crit or [] if isinstance(c, dict) and "id" in c}
+
+
+def reopened(mb: str, contract: str) -> bool:
+    """Whether the branch reopens a contract changed since the merge base: its parsed criteria gain or change at least
+    one criterion id, and the branch's evidence file gains an entry for that id. A comment, a mode change, a title or
+    an entry for an unchanged criterion is no work item. A contract the branch cannot parse counts (the gate says why)."""
+    new = file_yaml(contract)
+    if not isinstance(new, dict):
+        return True
+    old_c, new_c = by_id(git_yaml(mb, contract)), by_id(new)
+    ids = {i for i, c in new_c.items() if old_c.get(i) != c}
+    ev = evidence_path(contract)
+    old_e, new_e = by_id(git_yaml(mb, ev)), by_id(file_yaml(ev))
+
+    def entries(e: dict, i: str) -> list:
+        items = (e.get(i) or {}).get("evidence")
+        return items if isinstance(items, list) else []
+    return any(any(x not in entries(old_e, i) for x in entries(new_e, i)) for i in ids)
+
+
 def branch_contracts(base: str) -> list[str]:
     """The work items of the branch since the merge base with `base` (uncommitted files included): every contract it
-    adds, and every contract it changes whose evidence file it also adds or changes. A contract only touched, its
-    evidence as it was, is no work item: reopening an item means adding to its contract and its evidence together.
-    A contract that came in by merging the base is not the branch's: it is not in the diff from the merge base."""
+    adds, and every contract it changes that it reopens (see `reopened`): a criterion added or changed, with an
+    evidence entry for it. A contract only touched is no work item. A contract that came in by merging the base is not
+    the branch's: it is not in the diff from the merge base. A contract renamed to a new item is added, whatever it
+    cites: the reviewer judges whether that is new work."""
     mb = git("merge-base", base, "HEAD")[0].strip()
 
     def under(folder: str, flt: str) -> set[str]:
@@ -178,14 +222,13 @@ def branch_contracts(base: str) -> list[str]:
         return {f for f in files if f and Path(f).parent.as_posix() == folder and f.endswith(".yaml")}
 
     added, changed = under(CONTRACTS_DIR, "A"), under(CONTRACTS_DIR, "M")
-    evidence = under(EVIDENCE_DIR, "AM")
-    return sorted(added | {c for c in changed if evidence_path(c) in evidence})
+    return sorted(added | {c for c in changed if reopened(mb, c)})
 
 
 def no_contract(base: str) -> str:
     return (f"the branch adds or changes no contract under {CONTRACTS_DIR}/ since its merge base with {base}: "
             f"every pull request the gate runs on is a work item, with {CONTRACTS_DIR}/<item>.yaml (a changed contract "
-            f"counts only with its evidence file in {EVIDENCE_DIR}/ changed too)")
+            f"counts only when it gains or changes a criterion and {EVIDENCE_DIR}/<item>.yaml gains an entry for it)")
 
 
 # ---------------------------------------------------------------- JUnit results
