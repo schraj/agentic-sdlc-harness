@@ -218,8 +218,10 @@ What to keep in mind:
 - `build.sh` works from `/`, so the paths in `config.env` must be absolute; it checks the ones it
   would otherwise read from the current folder.
 - `status` prints how often the main session itself ran `gh-reviewer` (commands only: the text of a
-  here-document or a prompt is not a run), and beside it the reviews on GitHub by the reviewer's login
-  and the `gh-reviewer pr review` commands its subagents ran. A script that calls `gh-reviewer` is not
-  seen by the first count; a gap between the other two is the sign of it.
+  here-document or a prompt is not a run; a here-document, here-string, `-c` string or `echo`/`printf`
+  text fed to a shell is), and beside it the reviews on GitHub by the reviewer's login and the
+  `gh-reviewer pr review` commands its subagents ran. A script that calls `gh-reviewer` (a file written
+  and then run, Python's subprocess), `eval`, `xargs`, `ssh`, backticks and a quoted or escaped name are
+  not seen by the first count; a gap between the other two is the sign of it.
 - Branch protection is not set on the run's repositories; the merge rule is the agent's to keep and
   is checked afterwards.

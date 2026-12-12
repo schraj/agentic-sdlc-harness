@@ -509,19 +509,53 @@ reviewer_uses() { # prints two counts: shell commands of the main session itself
   python3 -I - "$LOGS" <<'PY'
 import glob, json, re, sys
 # A command starts at the line's start, after ; & | ( or $( . A backtick is not a start: the text of a
-# here-document or a prompt quotes commands in backticks, and that is not running them.
-RUNS = re.compile(r"(?:^|[;&|(\n]|\$\()\s*(?:\S*/)?gh-reviewer(?:\s|$)", re.M)
-REVIEWS = re.compile(r"(?:^|[;&|(\n]|\$\()\s*(?:\S*/)?gh-reviewer\s+pr\s+review(?:\s|$)", re.M)
+# here-document or a prompt quotes commands in backticks, and that is not running them. Before the command may come
+# assignments (X=1), env, sudo (-u user), command, exec, nohup, time, and the keywords then, do, else, ! and {.
+PREFIX = (r"(?:(?:[A-Za-z_]\w*=(?:'[^']*'|\"[^\"]*\"|\S*)|(?:sudo|env|command|exec|nohup|time|then|do|else|!|\{)"
+          r"(?:\s+-u\s+\S+|\s+-\w+)*)\s+)*")
+RUNS = re.compile(r"(?:^|[;&|(\n]|\$\()\s*" + PREFIX + r"(?:\S*/)?gh-reviewer(?:\s|$)", re.M)
+REVIEWS = re.compile(r"(?:^|[;&|(\n]|\$\()\s*" + PREFIX + r"(?:\S*/)?gh-reviewer\s+pr\s+review(?:\s|$)", re.M)
 OPENS = re.compile(r"(?<!<)<<(?!<)(-?)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
-# A shell that reads commands: at a command start of a pipeline (bash <<EOF, cat <<EOF | sh), after sudo or env.
-SHELL = re.compile(r"(?:^|[|(])\s*(?:(?:sudo|env|command|exec|nohup|time)(?:\s+-\S+)*\s+)*(?:\S*/)?(?:ba|z)?sh(?:\s|$)")
-# An arithmetic expression, where << is a shift and opens no here-document: $(( … )) and (( … )).
-ARITH = re.compile(r"\$?\(\((?:[^()]|\([^()]*\))*\)\)")
-# The string a shell is given to run: sh -c '…', bash -e -c "…" (on one line).
-DASH_C = re.compile(r"(?:^|[;&|(\s])(?:\S*/)?(?:ba|z)?sh\s+(?:-\w+\s+)*-c\s+(?:'([^']*)'|\"((?:[^\"\\]|\\.)*)\")")
+SH = r"(?:\S*/)?(?:ba|z|da|k)?sh"
+# A shell that reads commands: at a command start of a pipeline (bash <<EOF, cat <<EOF | sh), after a prefix.
+SHELL = re.compile(r"(?:^|[|(])\s*" + PREFIX + SH + r"(?:\s|$)")
+# The string a shell is given to run: sh -c '…', bash -lc "…", bash --norc -o pipefail -c $'…', sh -c word (one line).
+STRING = r"""(?:\$'((?:[^'\\]|\\.)*)'|'([^']*)'|"((?:[^"\\]|\\.)*)"|([^\s'"$;&|]+))"""
+DASH_C = re.compile(r"(?:^|[;&|(\s])" + SH + r"\s+(?:(?:-o\s+\S+|--[\w-]+|-[a-zA-Z]+)\s+)*-[a-zA-Z]*c[a-zA-Z]*\s+" + STRING)
+# A here-string fed to a shell: bash <<< '…'.
+HERE_STRING = re.compile(r"(?:^|[|(;&])\s*" + PREFIX + SH + r"\s+(?:-\S+\s+)*<<<\s*" + STRING)
+# Text piped to a shell: echo '…' | bash, printf '…' "…" | sh.
+PIPED = re.compile(r"(?:^|[;&(]|\$\()\s*(?:echo|printf)((?:\s+" + STRING + r")+)\s*\|\s*" + PREFIX + SH + r"(?:\s|$)")
+
+def strings(text):
+    return [next(g for g in m.groups() if g is not None) for m in re.finditer(STRING, text)]
+
+def code(line):
+    """The line as shell code that can open a here-document: quoted strings blanked (a here-document's quoted word
+    kept), a comment, a `let` and arithmetic $(( … )) or (( … )) at any depth taken out: there << is text or a shift."""
+    out, i, n = [], 0, len(line)
+    while i < n:
+        c = line[i]
+        if c in "'\"":
+            j = line.find(c, i + 1)
+            j = n if j < 0 else j + 1
+            out.append(line[i:j] if re.search(r"<<-?\s*$", "".join(out)) else " " * (j - i)); i = j; continue
+        if c == "#" and (i == 0 or line[i - 1].isspace()):
+            break
+        if line.startswith("((", i) or line.startswith("$((", i):
+            j, depth = i + (3 if c == "$" else 2), 2
+            while j < n and depth:
+                depth += {"(": 1, ")": -1}.get(line[j], 0); j += 1
+            out.append(" "); i = j; continue
+        m = re.match(r"\blet\s+[^;&|]*", line[i:]) if (i == 0 or not (line[i - 1].isalnum() or line[i - 1] == "_")) else None
+        if m:
+            out.append(" "); i += m.end(); continue
+        out.append(c); i += 1
+    return "".join(out)
+
 def commands(text):
     """The command text with the bodies of here-documents taken out, unless a shell reads them (bash <<EOF), and the
-    strings given to a shell with -c added as commands of their own."""
+    strings given to a shell (-c, a here-string, text piped to it) added as commands of their own."""
     out, waiting = [], []
     for line in text.split("\n"):
         if waiting:
@@ -530,9 +564,12 @@ def commands(text):
             elif run: out.append(line)
             continue
         out.append(line)
-        out += [m.group(1) if m.group(1) is not None else m.group(2) for m in DASH_C.finditer(line)]
+        out += [next(g for g in m.groups() if g is not None) for m in DASH_C.finditer(line)]
+        out += [next(g for g in m.groups() if g is not None) for m in HERE_STRING.finditer(line)]
+        for m in PIPED.finditer(line):
+            out += [s.replace("\\n", "\n") for s in strings(m.group(1))]
         waiting = [(m.group(1), m.group(3), bool(SHELL.search(seg)))
-                   for seg in re.split(r"&&|\|\||;|(?<![<>])&(?!>)", ARITH.sub(" ", line)) for m in OPENS.finditer(seg)]
+                   for seg in re.split(r"&&|\|\||;|(?<![<>])&(?!>)", code(line)) for m in OPENS.finditer(seg)]
     return "\n".join(out)
 main = sub = 0
 for f in sorted(glob.glob(sys.argv[1] + "/session-*.jsonl")):
