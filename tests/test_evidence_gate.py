@@ -1,4 +1,5 @@
 import copy
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -88,6 +89,8 @@ def test_invented_test_or_missing_artifact(repo):
     ev["criteria"][0]["evidence"] = [{"test": "tests/test_orders.py::test_made_up"}, {"artifact": "shot.png"}]
     errs = "\n".join(run_gate(e=ev, cases=None)[0])
     assert "'test_made_up' not found in tests/test_orders.py" in errs and "artifact shot.png not found" in errs
+    errs = "\n".join(run_gate(e=ev)[0])                      # with reports: the reports decide
+    assert "test tests/test_orders.py::test_made_up: no result in this run" in errs
 
 
 def test_tier_minimums_and_required_kinds(repo):
@@ -123,20 +126,95 @@ def test_glob():
     assert not eg.glob_re("src/*.cs").match("src/a/c.cs")
 
 
+def cli(*a, cwd=None):
+    return subprocess.run([sys.executable, str(TOOL), *a], capture_output=True, text=True, cwd=cwd)
+
+
 def test_cli_scaffold_and_gate(repo):
+    (repo / ".agent/contracts").mkdir(parents=True)
+    (repo / ".agent/contracts/GH#42.yaml").write_text(yaml.safe_dump(CONTRACT))
+    assert cli("check-contract", "--item", "GH#42").returncode == 0
+    r = cli("scaffold", "--item", "GH#42")
+    assert r.returncode == 0 and yaml.safe_load((repo / ".agent/evidence/GH#42.yaml").read_text())["criteria"][0] == \
+        {"id": "AC1", "evidence": [{"test": "TODO"}]}
+    assert cli("scaffold", "--item", "GH#42").returncode != 0      # never overwrites
+    r = cli("gate", "--item", "GH#42", "--junit", "junit.xml", "--summary", "summary.md")
+    assert r.returncode == 1 and "FAILED" in (repo / "summary.md").read_text()
+    (repo / ".agent/evidence/GH#42.yaml").write_text(yaml.safe_dump(EVIDENCE))
+    r = cli("gate", "--item", "GH#42", "--junit", "junit.xml")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert cli("gate", "--item", "GH#42").returncode == 2           # results required unless --no-results
+    assert cli("check-contract").returncode == 2                    # no default contract any more
+
+
+def test_file_name_must_match_item(repo):
+    (repo / ".agent/contracts").mkdir(parents=True)
+    (repo / ".agent/contracts/GH#41.yaml").write_text(yaml.safe_dump(CONTRACT))
+    r = cli("check-contract", "--contract", ".agent/contracts/GH#41.yaml")
+    assert r.returncode == 1 and "file name GH#41.yaml does not match item 'GH#42'" in r.stdout
+
+
+def git_repo(path: Path) -> Path:
+    for args in (["init", "-q", "-b", "main"], ["config", "user.email", "t@example.com"], ["config", "user.name", "t"]):
+        subprocess.run(["git", "-C", str(path), *args], check=True)
+    return path
+
+
+def git(repo: Path, *args: str) -> str:
+    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    return r.stdout
+
+
+def add_item(repo: Path, item: str, commit=True):
+    (repo / ".agent/contracts").mkdir(parents=True, exist_ok=True)
+    (repo / ".agent/evidence").mkdir(parents=True, exist_ok=True)
+    (repo / f".agent/contracts/{item}.yaml").write_text(yaml.safe_dump(dict(CONTRACT, item=item)))
+    (repo / f".agent/evidence/{item}.yaml").write_text(yaml.safe_dump(dict(EVIDENCE, contract=item)))
+    if commit:
+        git(repo, "add", "-A")
+        git(repo, "commit", "-q", "-m", item)
+
+
+def test_two_branches_add_contracts_and_merge_without_conflict(repo):
+    git_repo(repo)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "base")
+    git(repo, "checkout", "-q", "-b", "a")
+    add_item(repo, "GH#1")
+    git(repo, "checkout", "-q", "-b", "b", "main")
+    add_item(repo, "GH#2")
+    git(repo, "checkout", "-q", "main")
+    git(repo, "merge", "-q", "--no-ff", "-m", "merge a", "a")
+    git(repo, "checkout", "-q", "b")
+    git(repo, "merge", "-q", "--no-edit", "main")                   # brings GH#1 in: no conflict
+    assert (repo / ".agent/contracts/GH#1.yaml").is_file()
+    r = cli("contracts", "--base", "main", cwd=repo)
+    assert r.returncode == 0 and r.stdout.split() == [".agent/contracts/GH#2.yaml"]   # only what b adds
+    r = cli("gate", "--base", "main", "--no-results", cwd=repo)
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "GH#2" in r.stdout and "GH#1" not in r.stdout
+    (repo / ".agent/contracts/GH#1.yaml").write_text(yaml.safe_dump(dict(CONTRACT, item="GH#1", title="Reopened")))
+    r = cli("contracts", "--base", "main", cwd=repo)                # a change to an old contract counts
+    assert r.stdout.split() == [".agent/contracts/GH#1.yaml", ".agent/contracts/GH#2.yaml"]
+
+
+def test_a_branch_that_adds_no_contract_fails(repo):
+    git_repo(repo)
+    # main carries an old-layout contract and evidence that pass, and an earlier item's contract
     (repo / ".agent").mkdir()
     (repo / ".agent/contract.yaml").write_text(yaml.safe_dump(CONTRACT))
-    run = lambda *a: subprocess.run([sys.executable, str(TOOL), *a], capture_output=True, text=True)
-    r = run("scaffold")
-    assert r.returncode == 0 and yaml.safe_load((repo / ".agent/evidence.yaml").read_text())["criteria"][0] == \
-        {"id": "AC1", "evidence": [{"test": "TODO"}]}
-    assert run("scaffold").returncode != 0                      # never overwrites
-    r = run("gate", "--junit", "junit.xml", "--summary", "summary.md")
-    assert r.returncode == 1 and "FAILED" in (repo / "summary.md").read_text()
     (repo / ".agent/evidence.yaml").write_text(yaml.safe_dump(EVIDENCE))
-    r = run("gate", "--junit", "junit.xml")
-    assert r.returncode == 0, r.stdout + r.stderr
-    assert run("gate").returncode == 2                          # results required unless --no-results
+    add_item(repo, "GH#1", commit=False)
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "base")
+    git(repo, "checkout", "-q", "-b", "fix")
+    (repo / "src.py").write_text("x = 1\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "code only")
+    for args in (["gate", "--base", "main", "--no-results"], ["contracts", "--base", "main"]):
+        r = cli(*args, cwd=repo)
+        assert r.returncode == 1 and "adds or changes no contract under .agent/contracts/" in r.stdout + r.stderr, args
 
 
 def test_dotnet_and_vitest_junit_names():
@@ -147,3 +225,86 @@ def test_dotnet_and_vitest_junit_names():
     vitest = [{"classname": "src/app/jwt.service.spec.ts", "name": "JwtService > getToken > reads storage",
                "file": "", "status": "passed"}]
     assert eg.test_result(vitest, "web/src/app/jwt.service.spec.ts", "reads storage") == "passed"
+
+
+def test_a_title_found_only_in_the_reports_is_evidence(repo):
+    # A template-literal or parametrised title is not in the source text as written; the report decides.
+    (repo / "e2e/cancel.spec.ts").write_text("for (const n of [7]) test(`clerk sees order ${n}`, async () => {})\n")
+    (repo / "junit.xml").write_text(JUNIT.replace("cancel › clerk no longer sees order", "cancel › clerk sees order 7"))
+    ev = copy.deepcopy(EVIDENCE)
+    ev["criteria"][1]["evidence"] = [{"test": "e2e/cancel.spec.ts::clerk sees order 7"}]
+    assert run_gate(e=ev)[0] == []
+
+
+def test_a_family_with_one_skipped_case_is_not_evidence(repo):
+    (repo / "junit.xml").write_text(JUNIT.replace(
+        '<testcase classname="tests.test_orders" name="test_other">',
+        '<testcase classname="tests.test_orders" name="test_cancel_hides[closed]" file="tests/test_orders.py">'
+        '<skipped/></testcase>\n<testcase classname="tests.test_orders" name="test_other">'))
+    assert "AC1: test tests/test_orders.py::test_cancel_hides: skipped in this run" in run_gate()[0]
+
+
+def test_a_title_in_the_source_but_not_in_the_reports_fails(repo):
+    (repo / "tests/test_orders.py").write_text("def test_cancel_hides(): pass\ndef test_never_run(): pass\n")
+    ev = copy.deepcopy(EVIDENCE)
+    ev["criteria"][0]["evidence"] = [{"test": "tests/test_orders.py::test_never_run"}]
+    assert "AC1: test tests/test_orders.py::test_never_run: no result in this run" in run_gate(e=ev)[0]
+
+
+ACTION = ROOT / "actions" / "evidence-gate"
+
+
+def run_action_steps(repo: Path, tmp: Path, base: str, junit="junit.xml") -> tuple[int, str, str]:
+    """Run the action's steps after the sign-off lookup, as GitHub would on a pull request, with a stand-in `uv`.
+    Returns the exit status of the first step that fails (or 0), the output, and the job summary."""
+    bin_dir = tmp / "bin"
+    bin_dir.mkdir(exist_ok=True)
+    (bin_dir / "uv").write_text(f"#!/bin/sh\nshift; shift\nexec {sys.executable} \"$@\"\n")   # uv run --quiet X …
+    (bin_dir / "uv").chmod(0o755)
+    steps = {s.get("name"): s for s in yaml.safe_load((ACTION / "action.yml").read_text())["runs"]["steps"]}
+    summary, outputs = tmp / "summary.md", {}
+    summary.write_text("")
+    log = ""
+    for name, env in (("List the contracts to gate", {"BASE": base, "CONTRACT": "", "EVIDENCE": ""}),
+                      ("Find design approval (APPROVED review on each contract's design PR)",
+                       {"APPROVERS": "", "LIST": lambda: outputs["list"]}),
+                      ("Gate", {"LIST": lambda: outputs["list"], "APPROVALS": lambda: outputs["approvals"],
+                                "BASE": base, "SIGNOFF": "", "JUNIT": junit})):
+        out_file = tmp / "output"
+        out_file.write_text("")
+        full_env = {**os.environ, "PATH": f"{bin_dir}:{os.environ['PATH']}", "RUNNER_TEMP": str(tmp),
+                    "GITHUB_ACTION_PATH": str(ACTION), "GITHUB_OUTPUT": str(out_file),
+                    "GITHUB_STEP_SUMMARY": str(summary), "GITHUB_REPOSITORY": "o/r",
+                    **{k: v() if callable(v) else v for k, v in env.items()}}
+        r = subprocess.run(["bash", "-e", "-c", steps[name]["run"]], cwd=repo, env=full_env, capture_output=True, text=True)
+        log += r.stdout + r.stderr
+        if r.returncode:
+            return r.returncode, log, summary.read_text()
+        outputs.update(line.split("=", 1) for line in out_file.read_text().splitlines() if "=" in line)
+    return 0, log, summary.read_text()
+
+
+def test_action_gates_every_contract_the_pull_request_adds_and_fails_when_it_adds_none(repo, tmp_path_factory):
+    git_repo(repo)
+    add_item(repo, "GH#1")                                              # an earlier item, already on main
+    git(repo, "checkout", "-q", "-b", "two")
+    add_item(repo, "GH#2")
+    add_item(repo, "GH#3", commit=False)
+    bad = dict(EVIDENCE, contract="GH#3", criteria=[{"id": "AC1", "evidence": [{"test": "tests/test_orders.py::test_other"}]}])
+    (repo / ".agent/evidence/GH#3.yaml").write_text(yaml.safe_dump(bad))
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "two items")
+    status, log, summary = run_action_steps(repo, tmp_path_factory.mktemp("a"), "main")
+    assert status == 1, log
+    assert summary.count("## Evidence gate") == 2 and "GH#2" in summary and "GH#3" in summary and "GH#1" not in summary
+    assert "AC1: test tests/test_orders.py::test_other: failed in this run" in log
+    (repo / ".agent/evidence/GH#3.yaml").write_text(yaml.safe_dump(dict(EVIDENCE, contract="GH#3")))
+    git(repo, "commit", "-q", "-am", "fixed")
+    status, log, summary = run_action_steps(repo, tmp_path_factory.mktemp("b"), "main")
+    assert status == 0, log
+    git(repo, "checkout", "-q", "-b", "none", "main")
+    (repo / "src.py").write_text("x = 1\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "-q", "-m", "code only")
+    status, log, summary = run_action_steps(repo, tmp_path_factory.mktemp("c"), "main")
+    assert status == 1 and "adds or changes no contract" in log and "FAILED" in summary, log

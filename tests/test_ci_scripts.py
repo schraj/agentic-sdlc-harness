@@ -221,7 +221,7 @@ def test_select_what_the_contract_cites_ids_and_evidence_tests_in_the_suite():
     evidence = ("contract: GH#42\ncriteria:\n  - id: AC1\n    evidence:\n"
                 "      - test: e2e/specs/orders/cancel.spec.ts::customer cancels an open order\n"
                 "      - test: tests/test_mail.py::test_cancel_sends_one\n")
-    s = select(contract=contract, evidence=evidence)
+    s = select(contracts=[contract], evidence=[evidence])
     assert s["ids"] == ["S-02.01.03", "A11", "QR-3"]
     assert s["cited"] == [{"file": "orders/cancel.spec.ts", "name": "customer cancels an open order"}]
     assert s["outside"] == ["tests/test_mail.py::test_cancel_sends_one"]
@@ -234,6 +234,14 @@ def test_select_what_the_contract_cites_ids_and_evidence_tests_in_the_suite():
     assert matches(p, "new a/b.spec.ts [S-09.01.01] keeps QR-3 under load")
     assert matches(p, "new orders/cancel.spec.ts [S-07.01.01] Cancel › customer cancels an open order")
     assert not matches(p, "new orders/other.spec.ts [S-07.01.01] Cancel › customer cancels an open order")
+
+
+def test_select_reads_every_contract_and_evidence_file_it_is_given():
+    s = select(contracts=["item: GH#1\nstories: [S-01.01.01]\n", "item: GH#2\ndesign: [A4]\n"],
+               evidence=["contract: GH#1\ncriteria:\n  - id: AC1\n    evidence:\n      - test: e2e/specs/a.spec.ts::one\n",
+                         "contract: GH#2\ncriteria:\n  - id: AC1\n    evidence:\n      - test: e2e/specs/b.spec.ts::two\n"])
+    assert s["ids"] == ["S-01.01.01", "A4"]
+    assert s["cited"] == [{"file": "a.spec.ts", "name": "one"}, {"file": "b.spec.ts", "name": "two"}]
 
 
 def test_select_the_e2e_line_names_ids_files_and_folders_and_a_bad_token_is_named():
@@ -249,10 +257,13 @@ def test_select_the_e2e_line_names_ids_files_and_folders_and_a_bad_token_is_name
 
 def test_select_command_on_a_scratch_repository(tmp_path):
     repo = scratch_repo(tmp_path / "app")
-    commit(repo, {"e2e/specs/orders/cancel.spec.ts": "a\n", "e2e/specs/orders/list.spec.ts": "a\n", "e2e/specs/gone.spec.ts": "a\n"}, "base")
+    commit(repo, {"e2e/specs/orders/cancel.spec.ts": "a\n", "e2e/specs/orders/list.spec.ts": "a\n", "e2e/specs/gone.spec.ts": "a\n",
+                  ".agent/contracts/GH#1.yaml": "item: GH#1\nstories: [S-01.01.01]\n"}, "base")   # an earlier item's
     git(repo, "checkout", "-q", "-b", "pr")
     (repo / "e2e/specs/gone.spec.ts").unlink()
-    commit(repo, {"e2e/specs/orders/cancel.spec.ts": "b\n", ".agent/contract.yaml": "stories: [S-02.01.03]\n"}, "pr")
+    commit(repo, {"e2e/specs/orders/cancel.spec.ts": "b\n", ".agent/contracts/GH#2.yaml": "item: GH#2\nstories: [S-02.01.03]\n",
+                  ".agent/evidence/GH#2.yaml": "contract: GH#2\ncriteria:\n  - id: AC1\n    evidence:\n"
+                                               "      - test: e2e/specs/orders/list.spec.ts::keeps the list\n"}, "pr")
     git(repo, "checkout", "-q", "main")
     commit(repo, {"e2e/specs/orders/list.spec.ts": "main moved on\n"}, "main")
     git(repo, "checkout", "-q", "pr")
@@ -266,6 +277,8 @@ def test_select_command_on_a_scratch_repository(tmp_path):
     assert pattern.split("|")[0] == "@smoke"
     assert matches(pattern, "new orders/cancel.spec.ts t") and not matches(pattern, "new orders/list.spec.ts t")
     assert matches(pattern, "new x.spec.ts [S-02.01.03] t") and matches(pattern, "new x.spec.ts t (A11)")
+    assert matches(pattern, "new orders/list.spec.ts keeps the list")          # the branch's evidence
+    assert not matches(pattern, "new x.spec.ts [S-01.01.01] t")                # a contract the branch did not touch
     assert "gone.spec.ts" not in pattern                                       # deleted files are not selected
     bad = run("e2e: orders/nope.spec.ts")
     assert bad.returncode == 2 and '"orders/nope.spec.ts"' in bad.stderr
