@@ -54,6 +54,15 @@ MAIN_SESSION = {
     "command substitution": ('who=$(gh-reviewer api user --jq .login)', 1),
     "full path": ("/opt/arm/bin/gh-reviewer pr view 3", 1),
     "after a here-document": (PROMPT_FILE + "\ngh-reviewer pr review 12 --approve", 1),
+    "a here-document fed to bash": ("bash <<'EOF'\ngh-reviewer pr review 5 --approve\nEOF", 1),
+    "a here-document fed to sh -s, after cd": ("cd app && sh -s <<EOF\n  gh-reviewer pr review 5 --approve\nEOF", 1),
+    "a here-document piped to zsh": ("cat <<'EOF' | zsh\ngh-reviewer pr review 5 --approve\nEOF", 1),
+    "a -c string": ("sh -c 'gh-reviewer pr review 5 --approve'", 1),
+    "a -c string with options": ('bash -e -c "cd app; gh-reviewer api user"', 1),
+    "a shift, then a command": ("n=3; echo $((1 << n))\ngh-reviewer pr review 5 --approve", 1),
+    "a shift in a test": ("(( x = 1<<2 ))\ngh-reviewer api user", 1),
+    "a here-document fed to cat, still not run": ("bash -c true; cat > p.md <<'EOF'\n`gh-reviewer pr review 5`\nEOF", 0),
+    "a -c string that only names it": ("sh -c 'echo gh-reviewer'", 0),
 }
 
 

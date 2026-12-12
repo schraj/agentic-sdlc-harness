@@ -513,16 +513,26 @@ import glob, json, re, sys
 RUNS = re.compile(r"(?:^|[;&|(\n]|\$\()\s*(?:\S*/)?gh-reviewer(?:\s|$)", re.M)
 REVIEWS = re.compile(r"(?:^|[;&|(\n]|\$\()\s*(?:\S*/)?gh-reviewer\s+pr\s+review(?:\s|$)", re.M)
 OPENS = re.compile(r"(?<!<)<<(?!<)(-?)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
+# A shell that reads commands: at a command start of a pipeline (bash <<EOF, cat <<EOF | sh), after sudo or env.
+SHELL = re.compile(r"(?:^|[|(])\s*(?:(?:sudo|env|command|exec|nohup|time)(?:\s+-\S+)*\s+)*(?:\S*/)?(?:ba|z)?sh(?:\s|$)")
+# An arithmetic expression, where << is a shift and opens no here-document: $(( … )) and (( … )).
+ARITH = re.compile(r"\$?\(\((?:[^()]|\([^()]*\))*\)\)")
+# The string a shell is given to run: sh -c '…', bash -e -c "…" (on one line).
+DASH_C = re.compile(r"(?:^|[;&|(\s])(?:\S*/)?(?:ba|z)?sh\s+(?:-\w+\s+)*-c\s+(?:'([^']*)'|\"((?:[^\"\\]|\\.)*)\")")
 def commands(text):
-    """The command text with the bodies of here-documents taken out."""
+    """The command text with the bodies of here-documents taken out, unless a shell reads them (bash <<EOF), and the
+    strings given to a shell with -c added as commands of their own."""
     out, waiting = [], []
     for line in text.split("\n"):
         if waiting:
-            dash, word = waiting[0]
+            dash, word, run = waiting[0]
             if (line.lstrip("\t") if dash else line) == word: waiting.pop(0)
+            elif run: out.append(line)
             continue
         out.append(line)
-        waiting = [(m.group(1), m.group(3)) for m in OPENS.finditer(line)]
+        out += [m.group(1) if m.group(1) is not None else m.group(2) for m in DASH_C.finditer(line)]
+        waiting = [(m.group(1), m.group(3), bool(SHELL.search(seg)))
+                   for seg in re.split(r"&&|\|\||;|(?<![<>])&(?!>)", ARITH.sub(" ", line)) for m in OPENS.finditer(seg)]
     return "\n".join(out)
 main = sub = 0
 for f in sorted(glob.glob(sys.argv[1] + "/session-*.jsonl")):
