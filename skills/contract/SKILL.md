@@ -9,26 +9,26 @@ allowed-tools: Bash(uv run ${CLAUDE_SKILL_DIR}/scripts/evidence_gate.py *)
 
 The contract makes "done" checkable: acceptance criteria, a test plan, and the evidence each criterion needs. The evidence manifest maps each criterion to proof. A CI gate fails the PR when any criterion has no acceptable proof, so reviewers judge the approach and the diff, not whether testing happened.
 
-Read first: `${CLAUDE_SKILL_DIR}/references/contract-format.md` (file formats, tiers, evidence kinds). Tool: `uv run ${CLAUDE_SKILL_DIR}/scripts/evidence_gate.py` (`-h` for all commands; `uv` fetches its one dependency).
+Each work item has its own two files: `.agent/contracts/<item>.yaml` and `.agent/evidence/<item>.yaml`, the file name equal to the contract's `item`. Contracts of earlier items stay where they are, so two branches never edit the same file and a merge of `main` brings no conflict. Read first: `${CLAUDE_SKILL_DIR}/references/contract-format.md` (file formats, tiers, evidence kinds). Tool: `uv run ${CLAUDE_SKILL_DIR}/scripts/evidence_gate.py` (`-h` for all commands; `uv` fetches its one dependency).
 
 ## `write` — before implementation
 
 1. **Gather.** Read the work item and its comments. If it names requirements stories (or a requirements set exists at `<workspace>/knowledge/requirements/requirements.json`), read the stories it changes and the stories that touch the same code. Read the code the change will touch. When rewriting a legacy system, use its code for the business rules, not for the UI: design screens and flows from the stories, and don't port legacy markup, page structure or navigation.
 2. **Criteria.** Write observable outcomes, one per criterion. Seed from the stories' acceptance criteria; add what the change introduces; add regression criteria for existing behavior the change could break. Each criterion gets a test plan (`unit`, `integration`, `e2e`, or `manual` only when nothing else is possible) and the evidence kinds it needs.
 3. **Tier.** Propose `light`, `standard` or `full` with a one-paragraph `tier_reason` naming the scope and the code areas touched. Check `.agent/risk.yaml` if it exists: `evidence_gate.py tier --base <base branch>` prints the minimum tier for the files changed so far; you can't go below it. When unsure, propose the higher tier. Full tier also needs `rollback` and `data_checks`.
-4. **Check.** `evidence_gate.py check-contract` validates the contract. Fix every error.
+4. **Check.** `evidence_gate.py check-contract --item <item>` validates the contract and its file name. Fix every error.
 5. **Review by tier.**
    - light: commit the contract with the work; no wait.
    - standard: post the contract (rendered as a list) on the work item and ask for a quick review. Start once it's acknowledged, or as the workflow says.
    - full: post it and **stop until a human signs off**. In the PR, sign-off is the `contract-approved` label added by a human. Never add that label yourself.
    - **Design-gated builds:** the one human approval is the design gate: an approving pull-request review by the operator on the design PR. Every contract, at every tier, lists the `docs/system-design.md` statements it enforces in `design: [A1, …]`, and its tests carry those numbers in their titles. Post it on the work item and proceed without waiting. For full tier, `design_approval: "#<PR>"` names the design PR; the CI gate looks up that PR's reviews and accepts an APPROVED review by a login in `design-approvers` in place of `contract-approved`. A contract that needs a decision the design does not cover still stops for a human.
-6. Commit `.agent/contract.yaml` as the first commit of the branch, so the PR diff shows it.
+6. Commit `.agent/contracts/<item>.yaml` as the first commit of the branch, so the PR diff shows it. A fix that reopens an earlier item changes that item's contract and evidence; it does not write new ones.
 
 ## `evidence` — after implementation
 
 1. Run the tests locally with JUnit output (e.g. `pytest --junitxml=reports/junit.xml`, Playwright's `junit` reporter, `dotnet test --logger junit`).
-2. `evidence_gate.py scaffold` writes `.agent/evidence.yaml` with one entry per criterion (it refuses to overwrite). Fill each entry with the tests, artifacts or notes that prove it. Reference real tests by `path::name`; never cite a test that doesn't exercise the criterion.
-3. `evidence_gate.py gate --junit 'reports/**/*.xml' --base <base branch>` runs the same checks as CI. Fix every failure by adding the missing test or proof, not by weakening the contract. If the contract was wrong, change it openly, say why in the PR, and for full tier ask for sign-off again.
+2. `evidence_gate.py scaffold --item <item>` writes `.agent/evidence/<item>.yaml` with one entry per criterion (it refuses to overwrite). Fill each entry with the tests, artifacts or notes that prove it. Reference real tests by `path::name`; never cite a test that doesn't exercise the criterion.
+3. `evidence_gate.py gate --junit 'reports/**/*.xml' --base <base branch>` runs the same checks as CI: it gates every contract the branch adds or changes since its merge base with the base branch, and fails when there is none. Fix every failure by adding the missing test or proof, not by weakening the contract. If the contract was wrong, change it openly, say why in the PR, and for full tier ask for sign-off again.
 4. Commit the manifest (and any artifacts) with the PR.
 
 ## `gate` — in CI

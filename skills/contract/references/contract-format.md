@@ -1,8 +1,10 @@
 # Contract, evidence manifest and risk rules
 
-Three files under `.agent/` in the code repo. The contract and the evidence manifest travel with the PR (one work item per PR); the risk rules are repository-wide and owned by humans.
+Files under `.agent/` in the code repo. Each work item has a contract, `.agent/contracts/<item>.yaml`, and an evidence manifest, `.agent/evidence/<item>.yaml`; the file name is the contract's `item` (`GH#42` → `GH#42.yaml`) and the gate refuses any other. They travel with the PR that works the item and stay in the repository afterwards, so two branches never write the same file. The risk rules are repository-wide and owned by humans.
 
-## `.agent/contract.yaml` — the Definition of Done
+**Which contracts a PR is gated on:** those the branch adds or changes since its merge base with the base branch (`evidence_gate.py contracts --base <base>` lists them). A contract that reached the branch by merging the base is not among them. A PR that adds or changes no contract fails the gate; a fix that reopens an earlier item changes that item's contract, so it is gated on it.
+
+## `.agent/contracts/<item>.yaml` — the Definition of Done
 
 Written before implementation and reviewed according to its tier.
 
@@ -52,7 +54,7 @@ Rules:
 
 The agent proposes the tier and its reason; a human may raise or lower it. When unsure between two tiers, propose the higher one. The gate refuses a tier lower than the risk rules require for the files the PR changes.
 
-## `.agent/evidence.yaml` — the proof
+## `.agent/evidence/<item>.yaml` — the proof
 
 Filled in after implementation, before the PR is marked ready. One entry per contract criterion, same ids.
 

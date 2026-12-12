@@ -5,9 +5,13 @@ inputs:
     description: Space-separated globs of JUnit XML reports produced earlier in this job.
     default: "reports/**/*.xml"
   contract:
-    default: .agent/contract.yaml
+    description: >-
+      One contract file to gate. Empty (the default): every contract under .agent/contracts/ that the pull request
+      adds or changes since its merge base, each with .agent/evidence/<same name>; the gate fails when there is none.
+    default: ""
   evidence:
-    default: .agent/evidence.yaml
+    description: The evidence manifest of `contract`. Empty (the default) means .agent/evidence/<the contract's file name>.
+    default: ""
   approval-label:
     description: PR label that signs off a full-tier contract.
     default: contract-approved
@@ -45,37 +49,72 @@ runs:
         fi
         echo "login=$login" >> "$GITHUB_OUTPUT"
         echo "sign-off: ${login:-none}"
-    - name: Find design approval (APPROVED review on the design PR)
+    - name: List the contracts to gate
+      id: contracts
+      shell: bash
+      env:
+        BASE: ${{ github.event.pull_request.base.sha }}
+        CONTRACT: ${{ inputs.contract }}
+        EVIDENCE: ${{ inputs.evidence }}
+      run: |
+        # One line per contract: <contract path><TAB><evidence path>. With no `contract` input, the contracts the pull
+        # request adds or changes since its merge base; none fails here (a pull request the gate runs on is a work item).
+        list="$RUNNER_TEMP/evidence-gate-contracts.tsv"
+        if [ -n "$CONTRACT" ]; then
+          printf '%s\t%s\n' "$CONTRACT" "${EVIDENCE:-.agent/evidence/$(basename "$CONTRACT")}" > "$list"
+        else
+          if [ -z "$BASE" ]; then echo "::error::evidence gate: no pull request base and no contract input"; exit 1; fi
+          if ! out=$(uv run --quiet "$GITHUB_ACTION_PATH/../../skills/contract/scripts/evidence_gate.py" contracts --base "$BASE"); then
+            echo "::error::$out"; printf '## Evidence gate: FAILED\n\n%s\n' "$out" >> "$GITHUB_STEP_SUMMARY"; exit 1
+          fi
+          while IFS= read -r c; do printf '%s\t%s\n' "$c" ".agent/evidence/$(basename "$c")"; done <<< "$out" > "$list"
+        fi
+        cat "$list"
+        echo "list=$list" >> "$GITHUB_OUTPUT"
+    - name: Find design approval (APPROVED review on each contract's design PR)
       id: design
       shell: bash
       env:
         GH_TOKEN: ${{ inputs.github-token }}
         APPROVERS: ${{ inputs.design-approvers }}
-        CONTRACT: ${{ inputs.contract }}
+        LIST: ${{ steps.contracts.outputs.list }}
       run: |
-        login=""
-        pr=$(sed -n 's/^design_approval:[[:space:]]*["'"'"']*#\{0,1\}\([0-9]\{1,\}\).*/\1/p' "$CONTRACT" 2>/dev/null | head -n1)
-        if [ -n "$pr" ]; then
-          for who in ${APPROVERS//,/ }; do
-            # the approver's latest review that is not a plain comment must be APPROVED
-            state=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$pr/reviews" \
-              --jq ".[] | select(.user.login == \"$who\" and .state != \"COMMENTED\") | .state" | tail -n1)
-            [ "$state" = "APPROVED" ] && { login="$who"; break; }
-          done
-        fi
-        echo "login=$login" >> "$GITHUB_OUTPUT"
-        echo "design approval on PR ${pr:-none}: ${login:-none}"
+        # One line per contract: <contract path><TAB><login whose APPROVED review is on its design PR, or empty>.
+        approvals="$RUNNER_TEMP/evidence-gate-design.tsv"
+        : > "$approvals"
+        while IFS=$'\t' read -r contract _; do
+          login=""
+          pr=$(sed -n 's/^design_approval:[[:space:]]*["'"'"']*#\{0,1\}\([0-9]\{1,\}\).*/\1/p' "$contract" 2>/dev/null | head -n1)
+          if [ -n "$pr" ]; then
+            for who in ${APPROVERS//,/ }; do
+              # the approver's latest review that is not a plain comment must be APPROVED
+              state=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$pr/reviews" < /dev/null \
+                --jq ".[] | select(.user.login == \"$who\" and .state != \"COMMENTED\") | .state" | tail -n1)
+              [ "$state" = "APPROVED" ] && { login="$who"; break; }
+            done
+          fi
+          printf '%s\t%s\n' "$contract" "$login" >> "$approvals"
+          echo "$contract: design approval on PR ${pr:-none}: ${login:-none}"
+        done < "$LIST"
+        echo "approvals=$approvals" >> "$GITHUB_OUTPUT"
     - name: Gate
       shell: bash
       env:
-        DESIGN_BY: ${{ steps.design.outputs.login }}
+        LIST: ${{ steps.contracts.outputs.list }}
+        APPROVALS: ${{ steps.design.outputs.approvals }}
         BASE: ${{ github.event.pull_request.base.sha }}
         SIGNOFF: ${{ steps.signoff.outputs.login }}
         JUNIT: ${{ inputs.junit }}
       run: |
-        args=(--contract "${{ inputs.contract }}" --evidence "${{ inputs.evidence }}" --summary "$GITHUB_STEP_SUMMARY")
-        [ -n "$BASE" ] && args+=(--base "$BASE")
-        [ -n "$SIGNOFF" ] && args+=(--signoff "$SIGNOFF")
-        [ -n "$DESIGN_BY" ] && args+=(--design-approved-by "$DESIGN_BY")
         read -ra globs <<< "$JUNIT"
-        uv run --quiet "$GITHUB_ACTION_PATH/../../skills/contract/scripts/evidence_gate.py" gate "${args[@]}" --junit "${globs[@]}"
+        status=0
+        while IFS=$'\t' read -r contract evidence; do
+          args=(--contract "$contract" --evidence "$evidence" --summary "$GITHUB_STEP_SUMMARY")
+          [ -n "$BASE" ] && args+=(--base "$BASE")
+          [ -n "$SIGNOFF" ] && args+=(--signoff "$SIGNOFF")
+          design_by=$(awk -F'\t' -v c="$contract" '$1 == c { print $2; exit }' "$APPROVALS")
+          [ -n "$design_by" ] && args+=(--design-approved-by "$design_by")
+          uv run --quiet "$GITHUB_ACTION_PATH/../../skills/contract/scripts/evidence_gate.py" gate "${args[@]}" \
+            --junit "${globs[@]}" < /dev/null || status=1
+        done < "$LIST"
+        exit "$status"

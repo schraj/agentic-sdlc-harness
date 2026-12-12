@@ -5,21 +5,28 @@
 # ///
 """Check contracts and evidence manifests, and gate a PR on them (see references/contract-format.md).
 
-  evidence_gate.py check-contract [--contract .agent/contract.yaml]
+One contract and one evidence manifest per work item: .agent/contracts/<item>.yaml and .agent/evidence/<item>.yaml,
+the file name equal to the contract's `item`. --item ITEM names both; --contract PATH names a contract file, and its
+evidence is the file of the same name under .agent/evidence/ unless --evidence says otherwise.
+
+  evidence_gate.py check-contract (--item ITEM | --contract PATH)
   evidence_gate.py tier [--base REF | --changed FILE ...] [--risk .agent/risk.yaml]
                                                        minimum tier the changed files require
-  evidence_gate.py scaffold [--contract …] [--evidence .agent/evidence.yaml]
+  evidence_gate.py scaffold (--item ITEM | --contract PATH) [--evidence PATH]
                                                        evidence skeleton, one entry per criterion
-  evidence_gate.py gate [--contract …] [--evidence …] [--risk …] [--junit GLOB ...] [--no-results]
-                        [--base REF | --changed FILE ...] [--signoff LOGIN] [--summary FILE]
+  evidence_gate.py contracts --base REF                the contracts the branch adds or changes since the merge base
+  evidence_gate.py gate [--item ITEM | --contract PATH] [--evidence PATH] [--risk …] [--junit GLOB ...]
+                        [--no-results] [--base REF | --changed FILE ...] [--signoff LOGIN] [--summary FILE]
 
-gate fails (exit 1) when the contract is invalid, a criterion has no evidence or less than its tier and
-its own `evidence` list require, a cited test file or artifact doesn't exist, a cited test has no passing
-result in the JUnit reports (every case of a parametrised family must pass; with --no-results the title is
-only looked for in the source instead), the tier is below what .agent/risk.yaml requires for
-the changed files, or a full-tier contract has no human sign-off (--signoff, the login that added the
-`contract-approved` label; the CI action supplies it). --summary appends a markdown table (e.g. to
-$GITHUB_STEP_SUMMARY). Paths are relative to the current directory, which should be the repo root.
+gate with --base and no --item or --contract gates every contract the branch adds or changes since the merge base
+with `base`, and fails when there is none: a pull request that adds or changes no contract has no work item.
+contracts fails the same way. gate fails (exit 1) when a contract is invalid or its file name is not its item,
+a criterion has no evidence or less than its tier and its own `evidence` list require, a cited test file or
+artifact doesn't exist, a cited test has no passing result in the JUnit reports (every case of a parametrised
+family must pass; with --no-results the title is only looked for in the source instead), the tier is below what
+.agent/risk.yaml requires for the changed files, or a full-tier contract has no human sign-off (--signoff, the
+login that added the `contract-approved` label; the CI action supplies it). --summary appends a markdown table
+per contract (e.g. to $GITHUB_STEP_SUMMARY). Paths are relative to the current directory, which should be the repo root.
 """
 from __future__ import annotations
 
@@ -37,6 +44,8 @@ TIERS = ("light", "standard", "full")
 KINDS = ("test", "artifact", "note")
 TEST_KINDS = ("unit", "integration", "e2e", "manual")
 RISK_FILE = ".agent/risk.yaml"
+CONTRACTS_DIR = ".agent/contracts"
+EVIDENCE_DIR = ".agent/evidence"
 
 
 def load(path: str) -> dict:
@@ -89,6 +98,18 @@ def check_contract(c: dict) -> list[str]:
     return errs
 
 
+def check_file_name(path: str, c: dict) -> list[str]:
+    """The file name is the item: .agent/contracts/<item>.yaml."""
+    name = Path(path).name
+    if c.get("item") and name != f"{c['item']}.yaml":
+        return [f"contract: file name {name} does not match item {c['item']!r} (expected {c['item']}.yaml)"]
+    return []
+
+
+def evidence_path(contract_path: str) -> str:
+    return str(Path(EVIDENCE_DIR) / Path(contract_path).name)
+
+
 # ---------------------------------------------------------------- risk rules
 
 def glob_re(pattern: str) -> re.Pattern:
@@ -128,15 +149,31 @@ def required_tier(risk: dict, files: list[str]) -> tuple[str, list[str]]:
     return best, why
 
 
+def git(*args) -> list[str]:
+    r = subprocess.run(["git", *args], capture_output=True, text=True)
+    if r.returncode:
+        raise SystemExit(f"git {' '.join(args)}: {r.stderr.strip()}")
+    return r.stdout.split("\n")
+
+
 def changed_files(base: str) -> list[str]:
-    def git(*args):
-        r = subprocess.run(["git", *args], capture_output=True, text=True)
-        if r.returncode:
-            raise SystemExit(f"git {' '.join(args)}: {r.stderr.strip()}")
-        return r.stdout.split("\n")
     mb = git("merge-base", base, "HEAD")[0].strip()
     files = git("diff", "--name-only", mb) + git("ls-files", "--others", "--exclude-standard")
     return sorted({f for f in files if f})
+
+
+def branch_contracts(base: str) -> list[str]:
+    """The contract files the branch adds or changes since the merge base with `base` (uncommitted ones included).
+    A contract that came in by merging the base is not the branch's: it is not in the diff from the merge base."""
+    mb = git("merge-base", base, "HEAD")[0].strip()
+    files = (git("diff", "--name-only", "--no-renames", "--diff-filter=AM", mb, "--", CONTRACTS_DIR)
+             + git("ls-files", "--others", "--exclude-standard", "--", CONTRACTS_DIR))
+    return sorted({f for f in files if f and Path(f).parent.as_posix() == CONTRACTS_DIR and f.endswith(".yaml")})
+
+
+def no_contract(base: str) -> str:
+    return (f"the branch adds or changes no contract under {CONTRACTS_DIR}/ since its merge base with {base}: "
+            f"every pull request the gate runs on is a work item, with {CONTRACTS_DIR}/<item>.yaml")
 
 
 # ---------------------------------------------------------------- JUnit results
@@ -314,9 +351,11 @@ def main(argv=None) -> int:
     def add(name, *opts):
         p = sub.add_parser(name)
         if "contract" in opts:
-            p.add_argument("--contract", default=".agent/contract.yaml")
+            c = p.add_mutually_exclusive_group()
+            c.add_argument("--item", help=f"the work item: {CONTRACTS_DIR}/<item>.yaml and {EVIDENCE_DIR}/<item>.yaml")
+            c.add_argument("--contract", help=f"a contract file; its evidence defaults to {EVIDENCE_DIR}/<same name>")
         if "evidence" in opts:
-            p.add_argument("--evidence", default=".agent/evidence.yaml")
+            p.add_argument("--evidence")
         if "changes" in opts:
             p.add_argument("--risk", default=RISK_FILE)
             g = p.add_mutually_exclusive_group()
@@ -327,6 +366,7 @@ def main(argv=None) -> int:
     add("check-contract", "contract")
     add("tier", "changes")
     add("scaffold", "contract", "evidence")
+    sub.add_parser("contracts").add_argument("--base", required=True, help="base branch or commit")
     g = add("gate", "contract", "evidence", "changes")
     g.add_argument("--junit", nargs="+", default=[], metavar="GLOB", help="JUnit XML reports from this run")
     g.add_argument("--no-results", action="store_true", help="don't require passing results (local, before tests ran)")
@@ -335,8 +375,19 @@ def main(argv=None) -> int:
     g.add_argument("--summary", help="append a markdown summary to this file")
     a = ap.parse_args(argv)
 
+    if a.cmd == "contracts":
+        paths = branch_contracts(a.base)
+        print("\n".join(paths) if paths else f"error: {no_contract(a.base)}")
+        return 0 if paths else 1
+
+    contract_path = (str(Path(CONTRACTS_DIR) / f"{a.item}.yaml") if getattr(a, "item", None)
+                     else getattr(a, "contract", None))
+    if a.cmd in ("check-contract", "scaffold") and not contract_path:
+        ap.error(f"{a.cmd} needs --item or --contract")
+
     if a.cmd == "check-contract":
-        errs = check_contract(load(a.contract))
+        c = load(contract_path)
+        errs = check_file_name(contract_path, c) + check_contract(c)
         print("\n".join(errs) or "contract ok")
         return 1 if errs else 0
 
@@ -352,29 +403,48 @@ def main(argv=None) -> int:
         print(need + "".join(f"\n  {w}" for w in why) + ("" if risk else f"\n  (no {RISK_FILE})"))
         return 0
 
-    contract = load(a.contract)
     if a.cmd == "scaffold":
-        if Path(a.evidence).exists():
-            raise SystemExit(f"{a.evidence} exists; edit it instead")
+        contract = load(contract_path)
+        ev = a.evidence or evidence_path(contract_path)
+        if Path(ev).exists():
+            raise SystemExit(f"{ev} exists; edit it instead")
         skel = {"contract": contract.get("item"), "criteria": [
             {"id": c.get("id"), "evidence": [{k: "TODO"} for k in c.get("evidence") or ["test"]]}
             for c in contract.get("criteria") or [] if isinstance(c, dict)]}
-        Path(a.evidence).parent.mkdir(parents=True, exist_ok=True)
-        Path(a.evidence).write_text(yaml.safe_dump(skel, sort_keys=False, allow_unicode=True), encoding="utf-8")
-        print(f"wrote {a.evidence}")
+        Path(ev).parent.mkdir(parents=True, exist_ok=True)
+        Path(ev).write_text(yaml.safe_dump(skel, sort_keys=False, allow_unicode=True), encoding="utf-8")
+        print(f"wrote {ev}")
         return 0
 
     if not a.junit and not a.no_results:
         ap.error("gate needs --junit reports, or --no-results to skip the result check")
+    if contract_path:
+        pairs = [(contract_path, a.evidence or evidence_path(contract_path))]
+    elif a.base:
+        pairs = [(p, evidence_path(p)) for p in branch_contracts(a.base)]
+        if not pairs:
+            msg = f"## Evidence gate: FAILED\n\n{no_contract(a.base)}\n"
+            if a.summary:
+                with open(a.summary, "a", encoding="utf-8") as f:
+                    f.write(msg)
+            print(msg + f"\nerror: {no_contract(a.base)}")
+            return 1
+    else:
+        ap.error("gate needs --item or --contract, or --base to gate every contract the branch adds or changes")
     cases = None if a.no_results else junit_cases(a.junit)
-    errs, rows = gate(contract, load(a.evidence), cases=cases, files=files, risk=risk, signoff=a.signoff,
-                       design_approved_by=a.design_approved_by)
-    md = summary_md(contract, rows, errs, cases is not None)
-    if a.summary:
-        with open(a.summary, "a", encoding="utf-8") as f:
-            f.write(md)
-    print(md if not errs else md + "\n" + "\n".join(f"error: {e}" for e in errs))
-    return 1 if errs else 0
+    failed = False
+    for cpath, epath in pairs:
+        contract = load(cpath)
+        errs, rows = gate(contract, load(epath), cases=cases, files=files, risk=risk, signoff=a.signoff,
+                          design_approved_by=a.design_approved_by)
+        errs = check_file_name(cpath, contract) + errs
+        md = summary_md(contract, rows, errs, cases is not None)
+        if a.summary:
+            with open(a.summary, "a", encoding="utf-8") as f:
+                f.write(md)
+        print(md if not errs else md + "\n" + "\n".join(f"error: {e}" for e in errs))
+        failed = failed or bool(errs)
+    return 1 if failed else 0
 
 
 if __name__ == "__main__":

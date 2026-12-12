@@ -1,15 +1,15 @@
 #!/usr/bin/env node
 // The E2E tests a pull request runs with two tiers on (the ci-pipeline skill, "Two tiers"):
 //   - the smoke set: tests with `@smoke` in the title;
-//   - the tests the work item's contract cites: the `test:` entries of .agent/evidence.yaml that live in the suite, and
-//     the story ids (`stories:`) and design statements (`design:`) of .agent/contract.yaml, which test titles carry;
+//   - the tests the work item's contract cites: the `test:` entries that live in the suite of the evidence files
+//     (.agent/evidence/<item>.yaml) the pull request adds or changes, and the story ids (`stories:`) and design
+//     statements (`design:`) of the contracts (.agent/contracts/<item>.yaml) it adds or changes, which test titles carry;
 //   - every spec file the pull request adds or changes;
 //   - whatever a line of the pull request's description beginning `e2e:` names: spec paths, folders or ids
 //     (e.g. `e2e: checkout/ S-02.01 A11`). A repository without contracts uses this line instead.
 // Nothing is guessed from changed source files.
 //
 //   node ci/select-pr-specs.mjs --base <sha> [--head HEAD] [--test-dir e2e/specs] [--body-file <file>]
-//                               [--contract .agent/contract.yaml] [--evidence .agent/evidence.yaml]
 //
 // --test-dir is Playwright's testDir, relative to the repository root (default: $E2E_DIR/e2e/specs). The description
 // may also come in $PR_BODY. Prints one Playwright `--grep` pattern on stdout; what was chosen and why goes to stderr.
@@ -21,6 +21,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const SMOKE_TAG = '@smoke';
+export const CONTRACT_FILE = /^\.agent\/contracts\/[^/]+\.yaml$/;
+export const EVIDENCE_FILE = /^\.agent\/evidence\/[^/]+\.yaml$/;
 const ID = /^[A-Za-z]{1,6}-?\d+(\.\d+)*$/;            // S-02.01.03, S-02.01 (its stories), A11, QR-3
 const SPEC = /\.spec\.[cm]?[jt]s$/;
 
@@ -57,11 +59,11 @@ export function evidenceTests(text) {
 
 /**
  * The selection. `testDir`: Playwright's testDir relative to the repository root; `changed`: paths the pull request
- * adds or changes (repository-relative, deletions excluded); `body`: its description; `contract`, `evidence`: the texts
- * of .agent/contract.yaml and .agent/evidence.yaml ('' when absent); `exists(rel)`: 'file' when testDir/rel is a spec
- * file, 'dir' when it is a folder, else false.
+ * adds or changes (repository-relative, deletions excluded); `body`: its description; `contracts`, `evidence`: the texts
+ * of the contract and evidence files it adds or changes; `exists(rel)`: 'file' when testDir/rel is a spec file, 'dir'
+ * when it is a folder, else false.
  */
-export function selectSpecs({ testDir = 'e2e/specs', changed = [], body = '', contract = '', evidence = '', exists = () => false }) {
+export function selectSpecs({ testDir = 'e2e/specs', changed = [], body = '', contracts = [], evidence = [], exists = () => false }) {
   const root = `${testDir.replace(/^\.\/?/, '').replace(/\/+$/, '')}/`;
   const rel = (p) => {
     const t = p.replace(/^\.\//, '');
@@ -69,11 +71,11 @@ export function selectSpecs({ testDir = 'e2e/specs', changed = [], body = '', co
   };
   const files = [...new Set(changed.filter((f) => f.startsWith(root) && SPEC.test(f)).map(rel))].sort();
   const cited = [], outside = [];
-  for (const t of evidenceTests(evidence)) {
+  for (const t of evidence.flatMap(evidenceTests)) {
     if (t.file.replace(/^\.\//, '').startsWith(root)) cited.push({ file: rel(t.file), name: t.name });
     else outside.push(`${t.file}::${t.name}`);
   }
-  const ids = [...yamlList(contract, 'stories'), ...yamlList(contract, 'design')].filter((i) => ID.test(i));
+  const ids = contracts.flatMap((c) => [...yamlList(c, 'stories'), ...yamlList(c, 'design')]).filter((i) => ID.test(i));
   const paths = [], errors = [];
   for (const raw of e2eTokens(body)) {
     const t = rel(raw.replace(/\/+$/, ''));
@@ -106,8 +108,10 @@ function main(argv, env) {
     if (statSync(full).isDirectory()) return 'dir';
     return SPEC.test(p) ? 'file' : false;
   };
+  // The work items of this pull request: the contracts and evidence it adds or changes, not those already on the base.
   const s = selectSpecs({ testDir, changed, body, exists,
-    contract: read(arg('--contract', '.agent/contract.yaml')), evidence: read(arg('--evidence', '.agent/evidence.yaml')) });
+    contracts: changed.filter((f) => CONTRACT_FILE.test(f)).map(read),
+    evidence: changed.filter((f) => EVIDENCE_FILE.test(f)).map(read) });
   for (const e of s.errors) console.error(`select-pr-specs: ${e}`);
   if (s.errors.length) return 2;
   console.error(`select-pr-specs: the smoke set (${SMOKE_TAG})`);
