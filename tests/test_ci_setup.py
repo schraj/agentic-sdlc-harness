@@ -303,8 +303,9 @@ def test_gate_workflows_filter_what_starts_them():
     wf = ROOT / "skills/ci-pipeline/templates/workflows"
     gate, trigger = (wf / "merge-gate.yml").read_text(), (wf / "merge-gate-trigger.yml").read_text()
     cond = job_text(gate, "merge-gate").split("if:")[1].split("\n")[0]
-    # a pipeline run that a newer one replaced, and a push to main (its red-main item starts the gate), start nothing
-    assert "github.event.workflow_run.conclusion != 'cancelled'" in cond and "github.event.workflow_run.event != 'push'" in cond
+    # a pipeline run that a newer one replaced starts nothing; a run of a push to main does: the red-main item is opened
+    # and closed with the workflow's own token, whose events start no workflow, so main going red or green arrives here
+    assert "github.event.workflow_run.conclusion != 'cancelled'" in cond and "github.event.workflow_run.event" not in cond
     assert "startsWith(github.event.issue.title, 'BROKEN: main is red')" in cond
     assert "cancel-in-progress: false" in gate and "group: merge-gate\n" in gate        # one serial group, never cancelled
     # labels start ci.yml, whose end starts the gate: the trigger listens to reviews only, and not to plain comments

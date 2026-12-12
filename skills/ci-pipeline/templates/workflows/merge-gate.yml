@@ -37,11 +37,12 @@ env:
 
 jobs:
   # Skipped, so it costs nothing: an issue that is not the red-main item; a pipeline run that was cancelled (a newer run
-  # on the same pull request follows, and its end starts the gate); a pipeline run of a push to main (no rule reads it:
-  # main going red arrives as the red-main item). A run that is still needed and was skipped leaves `pending`: run the
-  # last merge-gate run again.
+  # on the same pull request follows, and its end starts the gate). A pipeline run of a push to main is judged: it is how
+  # main going red or green reaches the gate, because the red-main item is opened and closed with the workflow's own
+  # token and GitHub starts no workflow for an event that token makes (the `issues` trigger serves an item a person opens
+  # or closes). A run that is still needed and was skipped leaves `pending`: run the last merge-gate run again.
   merge-gate:
-    if: "${{ (github.event_name != 'issues' || startsWith(github.event.issue.title, 'BROKEN: main is red')) && (github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion != 'cancelled' && github.event.workflow_run.event != 'push')) }}"
+    if: "${{ (github.event_name != 'issues' || startsWith(github.event.issue.title, 'BROKEN: main is red')) && (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion != 'cancelled') }}"
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
