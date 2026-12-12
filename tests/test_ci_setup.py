@@ -308,8 +308,9 @@ def test_check_takes_a_step_proof_only_from_a_run_of_this_repository_and_each_ru
     write(lambda i: f"https://github.com/o/app/actions/runs/1/job/{jobs.index(steps[i][0])}")
     bad = problems(GITHUB_REPOSITORY="o/app")
     assert len(bad) == len(steps) - len(jobs) and all("is already the proof of" in l for l in bad), bad[:2]
-    write(lambda i: f"https://github.com/o/app/actions/runs/{1 if i == 0 else 2}/job/{i}")
-    assert problems(GITHUB_REPOSITORY="o/app") == []
+    first = {j: next(i for i, (k, _) in enumerate(steps) if k == j) for j in jobs}
+    write(lambda i: f"https://github.com/o/app/actions/runs/1/job/{i}" if first[steps[i][0]] == i else f"https://github.com/o/app/actions/runs/{100 + i}")
+    assert problems(GITHUB_REPOSITORY="o/app") == []                        # one push: the first step of each job
     write(lambda i: f"https://github.com/o/app/actions/runs/1" + ("" if i == 0 else f"/job/{i}"))
     assert len(problems(GITHUB_REPOSITORY="o/app")) == len(steps) - 1      # the whole run cited, then one of its jobs
     # no GITHUB_REPOSITORY: the origin remote names the repository; neither: the check cannot be made
@@ -320,6 +321,63 @@ def test_check_takes_a_step_proof_only_from_a_run_of_this_repository_and_each_ru
     assert problems() == []
     subprocess.run(["git", "-C", str(tmp_path), "remote", "set-url", "origin", "https://github.com/o/other.git"], check=True)
     assert len(problems()) == len(steps)
+
+
+PROOF_WORKFLOW = """
+jobs:
+  a:
+    runs-on: x
+    steps:
+      - name: one
+        run: echo 1
+      - name: two
+        run: echo 2
+  b:
+    runs-on: x
+    steps:
+      - name: three
+        run: echo 3
+"""
+
+
+def test_step_proofs_read_a_run_id_as_a_number_anchor_the_url_and_take_one_step_per_job_of_a_run(tmp_path):
+    """Cases of an independent re-check: (label, the three URLs for a.one, a.two, b.three, whether they pass)."""
+    cs = load_ci_setup()
+    r = "https://github.com/o/r/actions/runs/"
+    cases = [
+        ("distinct runs", (r + "1", r + "2", r + "3"), True),
+        ("leading zeros are one run", (r + "1", r + "01", r + "001"), False),
+        ("one run for all", (r + "1", r + "1", r + "1"), False),
+        ("two steps of one job from one run, by job URLs", (r + "1/job/5", r + "1/job/6", r + "1/job/7"), False),
+        ("one step per job from one run", (r + "1/job/5", r + "2", r + "1/job/7"), True),
+        ("one job id for steps of two jobs", (r + "1/job/5", r + "2", r + "1/job/5"), False),
+        ("the whole run, then a job of it", (r + "1", r + "2", r + "1/job/9"), False),
+        ("a job, then the whole run", (r + "1/job/9", r + "2", r + "1"), False),
+        ("trailing text after the id", (r + "1abc", r + "2?x", r + "3#y"), False),
+        ("embedded in another URL", ("https://other.example/?u=" + r + "1", r + "2", r + "3"), False),
+        ("another host", ("https://github.com.other.example/o/r/actions/runs/1", r + "2", r + "3"), False),
+        ("another repository", ("https://github.com/o/r-fork/actions/runs/1", r + "2", r + "3"), False),
+        ("a markdown link", ("[run](" + r + "1)", "<" + r + "2>", r + "3/attempts/2"), True),
+        ("the same job id under three runs", (r + "1/job/5", r + "2/job/5", r + "3/job/5"), True),
+    ]
+    p = tmp_path / "p.md"
+    failed = []
+    for label, urls, want in cases:
+        p.write_text("| job | step | break | run |\n|---|---|---|---|\n" + "".join(
+            f"| {j} | {s} | x | {u} |\n" for (j, s), u in zip((("a", "one"), ("a", "two"), ("b", "three")), urls)))
+        errs = cs.step_proof_problems(PROOF_WORKFLOW, p, "p.md", "o/r")
+        if (not errs) != want:
+            failed.append((label, errs))
+    assert failed == []
+
+
+def test_the_repository_is_read_only_from_a_github_remote():
+    cs = load_ci_setup()
+    for remote, want in (("git@github.com:o/r.git", "o/r"), ("https://github.com/o/r", "o/r"), ("https://tok@github.com/o/r.git/", "o/r"),
+                         ("ssh://git@github.com/o/r", "o/r"), ("https://github.example/o/r.git", None),
+                         ("https://notgithub.com/o/r.git", None), ("https://example.com/github.com/o/r", None)):
+        m = cs.REMOTE.search(remote)
+        assert (m.group(1) if m else None) == want, remote
 
 
 def test_check_flags_a_step_with_no_proof(tmp_path):

@@ -20,7 +20,8 @@ projects lack the JUnit logger, the frontend has no test:ci script (or leaves $J
 With --step-proofs FILE it also fails while a `run:` step of ci.yml has no row in FILE showing that the step can fail:
 a Markdown table row `| job | step | the break made | URL of the red run |`, the step named by its `name:` or, without
 one, by the first line of its command. The run must be a run of this repository (GITHUB_REPOSITORY, else the `origin`
-remote), and each run proves one step only (a URL naming the job, .../runs/<id>/job/<job id>, one step per job);
+remote; the URL alone in its cell, not inside another URL), and each run proves one step only (run ids read as
+numbers; a URL naming the job, .../runs/<id>/job/<job id>, proves one step per job of ci.yml);
 runs are not looked up on GitHub. Steps named `infra: …` (the environment, not the code), steps that run only
 after a failure (`if: failure() …`, which report it) and steps that cannot fail by design (a command ending in `|| true`,
 the time budget, which reports and never fails) need no row.
@@ -182,8 +183,10 @@ def proof_steps(text: str) -> list[tuple[str, str]]:
     return out
 
 
-PROOF_URL = re.compile(r"https://github\.com/([\w.-]+/[\w.-]+)/actions/runs/(\d+)(?:/job/(\d+)|/attempts/\d+)?")
-REMOTE = re.compile(r"github\.com[:/]([\w.-]+/[\w.-]+?)(?:\.git)?/?$")
+# A run's URL standing alone in its cell (or as a Markdown link or <…>): not inside another URL, not followed by more.
+PROOF_URL = re.compile(r"(?:^|(?<=[\s(<]))https://github\.com/([\w.-]+/[\w.-]+)/actions/runs/(\d+)(?:/job/(\d+)|/attempts/\d+)?/?(?=$|[\s)>])")
+# The `origin` remote on GitHub itself: https (with or without credentials), ssh or scp-like.
+REMOTE = re.compile(r"^(?:https://(?:[^@/\s]+@)?github\.com/|ssh://git@github\.com/|git@github\.com:)([\w.-]+/[\w.-]+?)(?:\.git)?/?$")
 
 
 def this_repository(repo: Path) -> str | None:
@@ -224,16 +227,23 @@ def step_proof_problems(workflow: str, proofs: Path, shown: str, repository: str
             errs.append(f"{shown}: job {job}, step `{step}`: the red run is a run of {url.group(1)}, not of {repository}")
         else:
             # A job stops at its first failed step, so a job of a run proves one step. A URL that names the job
-            # (…/runs/<id>/job/<job id>) lets one push prove a step in each of several jobs; a URL of the whole run
-            # proves one step, and no other row may cite that run.
-            run_id, job_id = url.group(2), url.group(3)
-            clash = used.get((run_id, job_id)) or used.get((run_id, None)) or (None if job_id else next(
-                (v for (r, _), v in used.items() if r == run_id), None))
-            if clash:
-                errs.append(f"{shown}: job {job}, step `{step}`: run {run_id}{f' job {job_id}' if job_id else ''} is already the proof "
-                            f"of {clash}: each step needs its own red run (or the URL of the job that went red)")
+            # (…/runs/<id>/job/<job id>) lets one push prove one step in each of several pipeline jobs (keyed on the
+            # step's job in ci.yml, not on the id in the URL); a URL of the whole run proves one step, and no other row
+            # may cite that run. Run ids are numbers: runs/1 and runs/001 are one run.
+            run_id, job_id = int(url.group(2)), url.group(3) and int(url.group(3))
+            if job_id is None:
+                clash = next((v for (r, _), v in used.items() if r == run_id), None)
             else:
-                used[(run_id, job_id)] = f"job {job}, step `{step}`"
+                clash = used.get((run_id, None)) or used.get((run_id, ("id", job_id))) or used.get((run_id, ("job", job)))
+            if clash:
+                errs.append(f"{shown}: job {job}, step `{step}`: run {run_id}{f' job {job_id}' if job_id is not None else ''} is already the proof "
+                            f"of {clash}: each step needs its own red run (or the URL of the job that went red, one step per job)")
+            else:
+                label = f"job {job}, step `{step}`"
+                if job_id is None:
+                    used[(run_id, None)] = label
+                else:
+                    used[(run_id, ("id", job_id))] = used[(run_id, ("job", job))] = label
     return errs
 
 
