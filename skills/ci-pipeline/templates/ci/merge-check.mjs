@@ -29,16 +29,17 @@
 //      head commit. A file counts by its new path and, when renamed, by its old one (a code file moved into docs/ is
 //      code; a pull request that changes more files than GitHub lists is code). Documents are the paths in UNREVIEWED_PATHS (docs/, AGENTS.md, CLAUDE.md, FINAL-REPORT.md: what
 //      the brief does not count as a code change); everything else is reviewed: code, tests, their configuration,
-//      package.json, a gate. A file in REVIEWED_LISTS (the exceptions file, the pending allow-list) needs the review
-//      wherever it lives. A new commit needs a new review: only a review on the head counts, and of the reviewer's
+//      package.json, a gate. A file in REVIEWED_LISTS (the exceptions file, the pending allow-list, the switch check's
+//      allow-list ci/switch-allowed.txt) needs the review wherever it lives. A new commit needs a new review: only a review on the head counts, and of the reviewer's
 //      reviews on the head the latest that is not a plain comment decides (a later request for changes, or a dismissal,
 //      withdraws an approval);
 //   6. a pull request that changes a gate changes nothing else. Allowed beside a gate: the gate's own tests (test/),
 //      its wiring (package.json, package-lock.json) and .agent/, where the work item keeps its contract. The first
 //      pipeline is exempt: it lands with the scaffold it tests (a pull request whose base has no
-//      .github/workflows/ci.yml). The exceptions file and the pending allow-list are not gates here: an entry travels
-//      with the spec it names, in the work item's pull request (the brief, "The merge rule"), and needs only the
-//      review of rule 5, as the spec does.
+//      .github/workflows/ci.yml). The reviewed lists are not gates here, ci/switch-allowed.txt included although it
+//      sits under ci/: an entry travels with the spec or the line it names, in the work item's pull request (the brief,
+//      "The merge rule"; a switch-check entry that matches nothing fails that check, so it cannot land first), and
+//      needs only the review of rule 5, as the spec does.
 // Settings (env), each a comma-separated list unless said otherwise; unset or empty means the default below.
 // Who can set them: whoever runs the script. So under MERGE_GATE=1 the five lists (REQUIRED_CHECKS, GATE_PATHS,
 // REVIEWED_LISTS, GATE_COMPANIONS, UNREVIEWED_PATHS) are not read from the environment at all: the defaults in this file stand, and a
@@ -71,7 +72,7 @@ const setting = (name, dflt) => {
 const e2eDir = (process.env.E2E_DIR ?? '.').trim().replace(/^\.\/?/, '').replace(/\/+$/, '');
 const ROOT = e2eDir ? `${e2eDir}/` : '';
 const GATES = setting('GATE_PATHS', ['.github/workflows/', 'ci/', '.agentic/', `${ROOT}e2e/lint/`]);
-const REVIEWED_LISTS = setting('REVIEWED_LISTS', [`${ROOT}e2e/parity-exceptions.yaml`, `${ROOT}e2e/pending-allowed.yaml`]);
+const REVIEWED_LISTS = setting('REVIEWED_LISTS', [`${ROOT}e2e/parity-exceptions.yaml`, `${ROOT}e2e/pending-allowed.yaml`, 'ci/switch-allowed.txt']);
 const UNREVIEWED = setting('UNREVIEWED_PATHS', ['docs/', 'AGENTS.md', 'CLAUDE.md', 'FINAL-REPORT.md']);
 const COMPANIONS = setting('GATE_COMPANIONS', ['test/', '.agent/', 'package.json', 'package-lock.json']);
 const LEGACY_EVERY_PR = (process.env.LEGACY_EVERY_PR ?? '').trim() === 'on';
@@ -79,7 +80,8 @@ const LEGACY_EVERY_PR = (process.env.LEGACY_EVERY_PR ?? '').trim() === 'on';
 export const UNLISTED = '(files beyond the list GitHub gives)';
 /** Whether a path list names the file: an entry ending in `/` is a folder, any other entry one file. */
 const names = (paths, f) => paths.some((p) => (p.endsWith('/') ? f.startsWith(p) : f === p));
-export const isGate = (f) => names(GATES, f);
+/** A reviewed list is no gate even under a gate's folder (ci/switch-allowed.txt): its entries travel with the code. */
+export const isGate = (f) => names(GATES, f) && !REVIEWED_LISTS.includes(f);
 /** Rule 5: the changed files call for the reviewer's APPROVED review on the head: anything that is not a document,
  * and a gate or a reviewed list wherever it lives. */
 export const needsReviewerApproval = (files) => files.some((f) => !names(UNREVIEWED, f) || isGate(f) || REVIEWED_LISTS.includes(f));

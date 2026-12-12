@@ -112,6 +112,7 @@ def test_install_copies_the_pipeline_scripts_keeps_edited_ones_and_force_replace
     run(tmp_path, "install", *ARGS)
     for f in CI_SCRIPTS:
         assert (tmp_path / "ci" / f).is_file(), f
+    assert (tmp_path / "ci/switch-allowed.txt").read_text().startswith("#")     # the switch check's allow-list, empty
     assert (tmp_path / "ci/find-culprit.sh").stat().st_mode & 0o111
     (tmp_path / "ci/e2e-plan.mjs").write_text("// mine\n")
     run(tmp_path, "install", *ARGS)

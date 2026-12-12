@@ -163,6 +163,16 @@ def test_plan_takes_a_pull_request_with_more_files_than_github_lists_for_code():
         assert plan_step.count("gh api --paginate") == plan_step.count("gh api"), name
 
 
+def test_merge_check_the_switch_allow_list_needs_the_review_and_travels_with_the_code_it_allows():
+    # an entry must land with the line it allows (an entry that matches nothing fails the switch check), so the list is
+    # a reviewed list, not a gate, although it sits under ci/
+    for env in ({}, {"MERGE_GATE": "1"}):
+        assert mc("""console.log(JSON.stringify([isGate('ci/switch-allowed.txt'), isGate('ci/test-switch-check.mjs'),
+          needsReviewerApproval(['ci/switch-allowed.txt']),
+          besideGates(['ci/switch-allowed.txt', 'src/a.test.ts'])]));""", **env) == [False, True, True, ["ci/switch-allowed.txt", "src/a.test.ts"]]
+    assert mc("console.log(JSON.stringify(needsReviewerApproval(['ci/switch-allowed.txt'])));", UNREVIEWED_PATHS="ci/") is True
+
+
 DOC_SETS = [["docs/a.md"], ["AGENTS.md", "CLAUDE.md", "FINAL-REPORT.md", "docs/decisions/DR-01.md"], ["README.md"], ["docs/a.md", "src/x.ts"],
             ["e2e/parity-exceptions.yaml"], ["documents/x.md"], ["web/AGENTS.md"], ["ci/merge-check.mjs"], ["docs/ci/x.md"]]
 
@@ -1612,26 +1622,26 @@ def test_switch_check_refuses_each_form(tmp_path):
     assert [h["line"] for h in lines] == [2]                                             # each place is named by its line
 
 
-def test_switch_check_passes_ordinary_tests_and_reads_only_test_files(tmp_path):
+def test_switch_check_passes_ordinary_tests_and_leaves_out_node_modules(tmp_path):
     for i, code in enumerate(SWITCHED_ON):
         (tmp_path / "test").mkdir(exist_ok=True)
         (tmp_path / "test" / f"ok{i}.test.ts").write_text(code)
     (tmp_path / "src").mkdir()
-    (tmp_path / "src/pager.ts").write_text("export const page = (q) => q.skip(10).take(5);\n")   # not a test file
+    (tmp_path / "src/pager.ts").write_text("export const page = (q) => q.skip(10).take(5);\n")   # layer A only
     (tmp_path / "node_modules/x/test").mkdir(parents=True)
     (tmp_path / "node_modules/x/test/a.test.js").write_text("it.skip('a', () => {});\n")         # not the repository's
     status, out = switch_check(cwd=tmp_path)
-    assert status == 0 and "2 test file(s), none switched off" in out, out
+    assert status == 0 and "2 test file(s), 1 other source file(s), none switched off" in out, out
     assert switch_check("--all", cwd=tmp_path)[0] == 2
 
 
 def test_switch_check_refuses_a_skipped_dotnet_test_and_passes_the_shipped_suite_templates(tmp_path):
     cs = tmp_path / "backend/tests/App.Tests/OrdersTests.cs"
     cs.parent.mkdir(parents=True)
-    cs.write_text('public class OrdersTests {\n  [Fact]\n  public void A() {}\n  [Fact(Skip = "later")]\n  public void B() {}\n}\n')
+    cs.write_text('using Xunit;\npublic class OrdersTests {\n  [Fact]\n  public void A() {}\n  [Fact(Skip = "later")]\n  public void B() {}\n}\n')
     status, out = switch_check(str(tmp_path))
-    assert status == 1 and "OrdersTests.cs:4:" in out, out
-    cs.write_text('public class OrdersTests {\n  [Fact]\n  public void A() { var p = new Page { Skip = 10 }; }\n}\n')
+    assert status == 1 and "OrdersTests.cs:5:" in out, out
+    cs.write_text('using Xunit;\npublic class OrdersTests {\n  [Fact]\n  public void A() { var p = new Page { Skip = 10 }; }\n}\n')
     assert switch_check(str(tmp_path))[0] == 0, "an object initialiser is not an attribute"
     status, out = switch_check(str(ROOT / "skills/parity-e2e/templates"))
     assert status == 0, out                                                             # the scaffold's own suite is not refused
@@ -1684,22 +1694,22 @@ def test_switch_check_passes_honest_files_that_name_the_switches_as_data(tmp_pat
     assert found == [[]] * len(SWITCHED_ON_TOO), [(c, n) for c, n in zip(SWITCHED_ON_TOO, found) if n]
     cs = tmp_path / "tests/PagingTests.cs"
     cs.parent.mkdir(parents=True)
-    cs.write_text("public class PagingTests { [Fact] public void Pages() { var q = new[] { new Page { Skip = 10, Take = 5 } }; "
+    cs.write_text("using Xunit;\npublic class PagingTests { [Fact] public void Pages() { var q = new[] { new Page { Skip = 10, Take = 5 } }; "
                   "int[] a = [ new Page { Skip = 1 }.Skip ]; } }\n// [Fact(Skip = \"x\")]\n")
-    assert switch_check(str(tmp_path)) == (0, "test-switch-check: 1 test file(s), none switched off\n")
+    assert switch_check(str(tmp_path)) == (0, "test-switch-check: 1 test file(s), 0 other source file(s), none switched off\n")
 
 
-def test_switch_check_refuses_an_ignored_dotnet_test_only_in_a_test_attribute(tmp_path):
+def test_switch_check_refuses_an_ignored_dotnet_test_in_a_test_project(tmp_path):
     cs = tmp_path / "tests/T.cs"
     cs.parent.mkdir(parents=True)
     for attr in ('[Theory(Skip = "x")]', '[Test, Ignore("later")]', '[TestMethod]\n[Ignore]', '[Explicit]', '[TestCase(1), Explicit("slow")]',
                  '[Xunit.Fact(Skip = "x")]', '[FactAttribute(Skip = "x")]'):
-        cs.write_text(f"public class T {{\n  {attr}\n  public void A() {{}}\n}}\n")
+        cs.write_text(f"using Xunit;\npublic class T {{\n  {attr}\n  public void A() {{}}\n}}\n")
         status, out = switch_check(str(tmp_path))
-        assert status == 1 and ("T.cs:2:" in out or "T.cs:3:" in out), (attr, out)
+        assert status == 1 and ("T.cs:3:" in out or "T.cs:4:" in out), (attr, out)
     for honest in ('[Fact]\n  public void A() { var p = new Page { Skip = 10 }; }', '[Fact(DisplayName = "Skip = x")]',
                    '[Trait("Skip", "x")]', '[Fact]\n  public void A() { var s = items[Skip = 1]; }'):
-        cs.write_text(f"public class T {{\n  {honest}\n  public void B() {{}}\n}}\n")
+        cs.write_text(f"using Xunit;\npublic class T {{\n  {honest}\n  public void B() {{}}\n}}\n")
         assert switch_check(str(tmp_path))[0] == 0, honest
 
 
@@ -1778,6 +1788,9 @@ SWITCHED_OFF_SOURCES = [
     ('c26.cs', '[TestCase(1, Ignore = "x")] public void A(int a) {}  \n'),
     ('c27.cs', '[TestCase(1, IgnoreReason = "x")] [Test, Category("x"), Platform(Exclude="Win,Linux,MacOsX,Unix")] public void A(int a) {}  \n'),
     ('c28.cs', 'var c = \'a\'; var x = a[1]; char q = \'\\\'\'; string z = "\\"";\n[Fact(Skip = "x")] public void A() {}\n'),
+    ('c05.cs', 'using F = Xunit.FactAttribute;\n[F(Skip = "x")] public void A() {}\n'),   # a named Skip in any attribute
+    ('c17.cs', '[Fact] public void A() { Assert.Skip("x"); }\n'),
+    ('z.test.js', "describe('a', function () { it('b', function () { this.skip(); }); });\n"),
 ]
 HONEST_SOURCES = [
     ('h01.test.js', 'const cfg = { skip: 1, only: 2 }; const r = body[0].todo; assert.fail(\'x\'); // it.skip\nconst s = "test.skip(\'x\')"; const names = [\'skip\',\'only\']; expect(cfg.skip).toBe(1);\n'),
@@ -1808,9 +1821,7 @@ HONEST_SOURCES = [
 STILL_NOT_SEEN = [
     ('a47.test.js', "const k = 'skip'; Object.getOwnPropertyDescriptor(it, k).value('x', () => {});\n"),
     ('c04.cs', 'class SkipFact : FactAttribute { public SkipFact() { Skip = "x"; } }\n[SkipFact] public void A() {}\n'),
-    ('c05.cs', 'using F = Xunit.FactAttribute;\n[F(Skip = "x")] public void A() {}\n'),
     ('c07.cs', '#if NEVER\n[Fact] public void A() {}\n#endif\n'),
-    ('c17.cs', '[Fact] public void A() { Assert.Skip("x"); }\n'),
 ]
 
 
@@ -1842,7 +1853,7 @@ def test_switch_check_still_does_not_see_what_its_header_lists():
     found = switched_off_by_file(STILL_NOT_SEEN + [
         ("x.test.js", "const k = 'fa' + 'ils'; it[k]; const f = Reflect.get; f(it, k)('x', () => {});\n"),
         ("y.test.js", "const o = { skip: true }; it('a', o, () => {});\n"),
-        ("z.test.js", "describe('a', function () { it('b', function () { this.skip(); }); });\n"),
+        ("w.test.ts", "const opts = { fails };\nit('a', opts, () => {});\n"),            # options built elsewhere
     ])
     assert found == [[]] * len(found), found
 
@@ -1859,7 +1870,6 @@ INVERTED_EVERYWHERE = [
     "it('a', { fails: true }, () => {});",
     "it('a', { 'failing': 1 }, () => {});",
     "it('a', { ['fails']: true }, () => {});",
-    "const opts = { fails };\nit('a', opts, () => {});",
     "const { fails = 1 } = it;",
     "const s = `${x}\nit.fails('a', () => {});",                                  # a template still open: layer A still sees it
     "test.fixme('a', async () => {});",

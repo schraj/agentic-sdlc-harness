@@ -1,0 +1,5 @@
+# Reviewed false refusals of ci/test-switch-check.mjs. One entry per line: the file's path from the repository root,
+# a tab, and the exact text of the refused line (trimmed). A refusal on that line of that file is allowed; an entry
+# that matches no refusal fails the check. Add an entry only for code that does not switch a test off (a validation
+# library's fails call, a mock runner, a Lambda-style context), in the pull request that adds the line; the reviewer
+# approves it with the change. Lines starting with # are comments.

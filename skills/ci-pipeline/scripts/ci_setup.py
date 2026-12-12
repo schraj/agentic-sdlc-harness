@@ -11,7 +11,8 @@
 install renders .github/workflows/ci.yml (kept if it exists, unless --force), copies the ci/ hook stubs that
 don't exist yet and the ci/ pipeline scripts (the E2E plan, pull-request selection, the red-main item and report,
 the time budget, the culprit search, the report check and the switched-off-test check, and the merge gates: the design-change check, the approval check for exceptions
-and pending allowances, the merge check; kept if they exist, unless --force), and vendors this plugin's evidence gate
+and pending allowances, the merge check; kept if they exist, unless --force), the switch check's allow-list
+ci/switch-allowed.txt (empty; kept if it exists, even with --force), and vendors this plugin's evidence gate
 and parity tools into .agentic/ with the process version, so CI needs no access to the plugin repository and every
 run is pinned to one process version. Re-run install to refresh .agentic/ after upgrading the plugin.
 
@@ -56,6 +57,8 @@ NODE_HOOKS = ("start-app.sh", "legacy-up.sh", "db-up.sh", "wait-db.sh")
 CI_SCRIPTS = ("e2e-plan.mjs", "select-pr-specs.mjs", "run-history.mjs", "red-main-issue.mjs", "red-main-report.mjs",
               "time-budget.mjs", "find-culprit.sh", "junit-check.mjs", "test-switch-check.mjs",
               "design-change-check.mjs", "check-exception-approvals.py", "merge-check.mjs")
+# The switch check's allow-list (reviewed false refusals), shipped empty: a reviewed list, not a gate (ci/merge-check.mjs).
+REVIEWED_LISTS = ("switch-allowed.txt",)
 # The merge rule on GitHub, both variants: merge-gate.yml sets the status `merge-gate` that main requires, and
 # merge-gate-trigger.yml starts it when a review arrives.
 GATE_WORKFLOWS = ("merge-gate.yml", "merge-gate-trigger.yml")
@@ -121,6 +124,13 @@ def cmd_install(a) -> int:
             print(f"exists, kept: {dst} (--force to replace)")
             continue
         dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(TEMPLATES / "ci" / name, dst)
+        print(f"wrote {dst}")
+    for name in REVIEWED_LISTS:  # kept if it exists, even with --force: its entries are the project's
+        dst = repo / "ci" / name
+        if dst.exists():
+            print(f"exists, kept: {dst}")
+            continue
         shutil.copy2(TEMPLATES / "ci" / name, dst)
         print(f"wrote {dst}")
     vend = repo / ".agentic"
