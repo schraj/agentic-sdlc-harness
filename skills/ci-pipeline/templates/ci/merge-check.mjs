@@ -8,19 +8,22 @@
 // judges every open pull request and writes the status on each head: success, failure (the first reason), or pending
 // while a check is still running. A run by hand reports the same rule and sets nothing.
 // Checks, on the pull request's head commit:
-//   1. every check run has completed, none failed or was cancelled, and the required ones (REQUIRED_CHECKS) passed;
+//   1. every check run has completed, none failed or was cancelled, and the required ones passed: the job `checks`
+//      alone for a pull request that changes only documents (rule 5's documents; the pipeline skips every other job
+//      for it), REQUIRED_CHECKS for any other;
 //      only the newest workflow run of each workflow on the head counts (a run that a newer run on the same commit
 //      replaced, as the pull-request concurrency group does when a label is added, leaves cancelled check runs that
 //      say nothing);
 //   2. a pull request that changes the suite (e2e/ or the Playwright config) has a passing legacy job, every shard.
 //      With LEGACY_EVERY_PR=on, for a pipeline that runs the whole legacy suite on every pull request, every pull
-//      request needs it;
+//      request that changes more than documents needs it;
 //   3. the last scheduled run on main is green (none yet counts as green; a run that failed only on infrastructure,
 //      a failed step named "infra: …", does not count and the one before it decides); when it is red, only a pull
 //      request labelled parity-full with a passing legacy job on its own head may merge;
 //   4. no open "BROKEN: main is red" item, unless labelled fixes-main;
 //   5. a pull request that changes more than documents has an APPROVED review by a login in REVIEWER_LOGINS on its
-//      head commit. Documents are the paths in UNREVIEWED_PATHS (docs/, AGENTS.md, CLAUDE.md, FINAL-REPORT.md: what
+//      head commit. A file counts by its new path and, when renamed, by its old one (a code file moved into docs/ is
+//      code). Documents are the paths in UNREVIEWED_PATHS (docs/, AGENTS.md, CLAUDE.md, FINAL-REPORT.md: what
 //      the brief does not count as a code change); everything else is reviewed: code, tests, their configuration,
 //      package.json, a gate. A file in REVIEWED_LISTS (the exceptions file, the pending allow-list) needs the review
 //      wherever it lives. A new commit needs a new review: only a review on the head counts, and of the reviewer's
@@ -41,11 +44,12 @@
 //   MERGE_GATE         `1` on GitHub, set by the merge-gate workflow
 //   GITHUB_REPOSITORY  owner/repository; unset: the repository of the current checkout (`gh repo view`)
 //   REVIEWER_LOGINS    the reviewer's logins; unset, by hand only: the repository variable of that name
-//   REQUIRED_CHECKS    rule 1: the check runs that must have passed
+//   REQUIRED_CHECKS    rule 1: the check runs that must have passed on a pull request that changes more than documents
 //   LEGACY_EVERY_PR    rule 2: `on` when every pull request must have a passing legacy job
 //   E2E_DIR            the folder that holds e2e/ and the Playwright config ('.' by default), as in the workflow
 //   GATE_PATHS         rule 6: what counts as a gate (a path ending in `/` is a folder, any other one file)
-//   UNREVIEWED_PATHS   rule 5: the documents, which merge without the reviewer's approval (folders and files as above)
+//   UNREVIEWED_PATHS   rule 5: the documents, which merge without the reviewer's approval (folders and files as above);
+//                      ci/e2e-plan.mjs keeps the same list (DOCUMENTS) to skip the other jobs: change both together
 //   REVIEWED_LISTS     rule 5: files that need the reviewer's approval even under an unreviewed path
 //   GATE_COMPANIONS    rule 6: what a gate change may carry
 import { execFileSync } from 'node:child_process';
@@ -85,10 +89,14 @@ export function reviewerVerdict(reviews, reviewers, head) {
 export const besideGates = (files) => files.filter((f) => !isGate(f) && !names(COMPANIONS, f));
 /** Rule 2: the pull request changes the suite, as ci/e2e-plan.mjs decides it for the legacy job. */
 export const changesSuite = (files) => files.some((f) => f.startsWith(`${ROOT}e2e/`) || f === `${ROOT}playwright.config.ts`);
-/** Rule 1: the checks that must have passed on the head commit. The default is what the ci-pipeline workflow templates
- * run on every pull request; `parity` is not among them because those templates compare only when the whole legacy
- * suite ran. */
-export const REQUIRED_CHECKS = setting('REQUIRED_CHECKS', ['backend', 'frontend', 'e2e', 'evidence-gate', 'design-changes']);
+/** Rule 1: the checks that must have passed on the head commit of a pull request that changes more than documents.
+ * The default is what the ci-pipeline workflow templates run on every such pull request; `parity` is not among them
+ * because those templates compare only when the whole legacy suite ran. */
+export const REQUIRED_CHECKS = setting('REQUIRED_CHECKS', ['backend', 'frontend', 'checks', 'e2e', 'evidence-gate']);
+/** The job a pull request of documents only runs alone (the plan, the switch check, the design-change log). */
+export const DOCUMENT_CHECKS = ['checks'];
+/** Rule 1, per pull request: the checks that must have passed, from its files. */
+export const requiredChecks = (files) => (needsReviewerApproval(files) ? REQUIRED_CHECKS : DOCUMENT_CHECKS);
 /** The workflows that judge and say nothing about the code: the gate itself, which would otherwise wait for its own
  * run to finish, and the workflow that only starts it after a review. Named by their file, never by a job's name. */
 export const GATE_WORKFLOWS = ['.github/workflows/merge-gate.yml', '.github/workflows/merge-gate-trigger.yml'];
@@ -112,7 +120,7 @@ export function gateStatus(why) {
   return { state: waiting ? 'pending' : 'failure', description: cut(`${why[0]}${more}`) };
 }
 /** Rule 1, over the head's check runs: the latest run of each name; why it may not merge (empty when it may). */
-export function checkRunProblems(runs, head) {
+export function checkRunProblems(runs, head, required = REQUIRED_CHECKS) {
   const latest = new Map();
   for (const r of runs) if (!latest.has(r.name) || latest.get(r.name).id < r.id) latest.set(r.name, r);
   const why = [];
@@ -120,7 +128,7 @@ export function checkRunProblems(runs, head) {
     if (r.status !== 'completed') why.push(`${r.name}: still ${r.status}`);
     else if (!['success', 'skipped', 'neutral'].includes(r.conclusion)) why.push(`${r.name}: ${r.conclusion}`);
   }
-  for (const name of REQUIRED_CHECKS) {
+  for (const name of required) {
     const r = latest.get(name);
     if (!r) why.push(`${name}: no run on the head commit ${head.slice(0, 7)} (required)`);
     else if (r.status === 'completed' && r.conclusion !== 'success') why.push(`${name}: ${r.conclusion} (required)`);
@@ -151,19 +159,20 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
     const p = one(`repos/${repo}/pulls/${pr}`);
     const head = p.head.sha;
     const labels = p.labels.map((l) => l.name);
-    const files = api(`repos/${repo}/pulls/${pr}/files?per_page=100`).map((f) => f.filename);
+    // A renamed file counts by both its names: a code file moved under docs/ is still a change to code.
+    const files = [...new Set(api(`repos/${repo}/pulls/${pr}/files?per_page=100`).flatMap((f) => [f.filename, f.previous_filename].filter(Boolean)))];
 
     // 1
     const runs = currentCheckRuns(api(`repos/${repo}/commits/${head}/check-runs?per_page=100`),
       api(`repos/${repo}/actions/runs?head_sha=${head}&per_page=100`));
-    const rule1 = checkRunProblems(runs, head);
+    const rule1 = checkRunProblems(runs, head, requiredChecks(files));
     const latest = rule1.latest;
     why.push(...rule1.why);
     // 2
     const legacyRuns = [...latest.values()].filter((r) => r.name.startsWith('parity-legacy'));
     const legacyGreen = legacyRuns.length > 0 && legacyRuns.every((r) => r.conclusion === 'success');
     const legacyState = legacyRuns.length ? `: ${legacyRuns.map((r) => `${r.name} ${r.conclusion ?? r.status}`).join(', ')}` : ' (no run)';
-    if (LEGACY_EVERY_PR) {
+    if (LEGACY_EVERY_PR && needsReviewerApproval(files)) {
       if (!legacyGreen) why.push(`the legacy job has not passed on ${head.slice(0, 7)}${legacyState}`);
     } else if (changesSuite(files) && !legacyGreen) why.push(`the pull request changes the suite and the legacy job has not passed on ${head.slice(0, 7)}${legacyState}`);
     // 3

@@ -98,6 +98,35 @@ def test_legacy_runs_on_schedule_label_or_suite_change_and_only_the_changed_spec
     assert plan(shards="4", **PR)["shards"] == [1, 2, 3, 4]
 
 
+def test_plan_code_is_true_when_a_code_file_is_removed():
+    assert plan(files=["docs/a.md", "AGENTS.md"], **PR)["code"] is False
+    assert plan(files=["docs/a.md", "src/gone.ts"], changed=["docs/a.md"], **PR)["code"] is True   # removed: not in `changed`
+    for ctx in (MAIN, {"event": "schedule", "ref": "refs/heads/main"}):
+        assert plan(files=["docs/a.md"], **ctx)["code"] is True                    # only a pull request can be documents only
+    assert plan(files=[], **PR)["code"] is True                                    # no list: never assume documents
+    p = plan(tiers="on", files=["docs/a.md"], labels=["parity-full"], **PR)
+    assert (p["smoke"], p["full"], p["legacy"], p["checkMain"]) == (False, False, "none", False)   # the checks job alone
+
+
+def test_a_file_renamed_into_docs_is_code_for_the_plan():
+    # the workflow passes a renamed file's old name beside its new one (previous_filename)
+    assert plan(files=["docs/orders.ts", "src/orders.ts"], **PR)["code"] is True
+    for name in ("ci.yml", "ci-node.yml"):
+        wf = (ROOT / "skills/ci-pipeline/templates/workflows" / name).read_text()
+        assert """--jq '.[] | .filename, (.previous_filename // empty)'""" in wf, name
+
+
+DOC_SETS = [["docs/a.md"], ["AGENTS.md", "CLAUDE.md", "FINAL-REPORT.md", "docs/decisions/DR-01.md"], ["README.md"], ["docs/a.md", "src/x.ts"],
+            ["e2e/parity-exceptions.yaml"], ["documents/x.md"], ["web/AGENTS.md"], ["ci/merge-check.mjs"], ["docs/ci/x.md"]]
+
+
+def test_plan_and_merge_check_agree_on_what_a_document_is():
+    code = js(imp("e2e-plan.mjs", "e2ePlan") + f"console.log(JSON.stringify({json.dumps(DOC_SETS)}.map((files) => e2ePlan({{ event: 'pull_request', files }}).code)));")
+    reviewed = mc(f"console.log(JSON.stringify({json.dumps(DOC_SETS)}.map(needsReviewerApproval)));", MERGE_GATE="1")
+    assert code == reviewed == [False, False, True, True, True, True, True, True, False]
+    assert js(imp("e2e-plan.mjs", "DOCUMENTS") + "console.log(JSON.stringify(DOCUMENTS));") == ["docs/", "AGENTS.md", "CLAUDE.md", "FINAL-REPORT.md"]
+
+
 def run_plan(env, *args):
     return subprocess.run(["node", str(CI / "e2e-plan.mjs"), *args], capture_output=True, text=True,
                           env={"PATH": os.environ["PATH"], **env})
@@ -109,7 +138,7 @@ def test_plan_command_writes_outputs_and_summary_and_refuses_a_bad_shard_count(t
                   "CHANGED": "e2e/specs/a.spec.ts\n", "E2E_DIR": ".", "E2E_SHARDS": "3",
                   "GITHUB_OUTPUT": str(out), "GITHUB_STEP_SUMMARY": str(summary)})
     assert r.returncode == 0, r.stderr
-    assert out.read_text() == ("tiers=on\nsmoke=true\nfull=false\nmain-red=false\ncheck-main=true\nshards=[1,2,3]\n"
+    assert out.read_text() == ("tiers=on\ncode=true\nsmoke=true\nfull=false\nmain-red=false\ncheck-main=true\nshards=[1,2,3]\n"
                                "legacy=changed\nlegacy-specs=e2e/specs/a.spec.ts\nlegacy-shards=[1]\n")
     assert "two tiers on" in summary.read_text()
     assert run_plan({"EVENT": "push", "REF": "refs/heads/main", "E2E_SHARDS": "0"}).returncode != 0
@@ -225,7 +254,7 @@ def test_run_outcome_any_failed_job_is_red_and_an_infrastructure_failure_says_no
         "red": [job("e2e-full (1)", "success"), job("e2e-full (2)", "failure", "tests")],
         "backend": [job("backend", "failure", "tests"), job("e2e-full (1)", "success"), job("e2e-full (2)", "success")],
         "legacy": [job("e2e-full (1)", "success"), job("e2e-full (2)", "success"), job("parity-legacy (1)", "failure", "tests")],
-        "plan": [job("e2e-plan", "failure", "tests")],
+        "plan": [job("checks", "failure", "tests")],
         "timed out": [job("frontend", "timed_out"), job("e2e-full (1)", "success")],
         "infra": [job("e2e-full (1)", "success"), job("e2e-full (2)", "failure", "infra")],
         "infra elsewhere": [job("backend", "failure", "infra"), job("e2e-full (1)", "success")],
@@ -960,12 +989,12 @@ def test_approvals_ask_github_for_a_file_by_its_path_from_the_root_whatever_the_
 # Rule 1 (the required checks on the head), rule 2 (the legacy job), rules 5 and 6 (which files call for the reviewer's
 # approval, and what a gate change may carry), then the command line against a stand-in `gh`.
 
-SOURCE_CHECKS = "backend,frontend,lint,e2e,parity,design-changes"   # a pipeline with a lint job that compares on every pull request
+SOURCE_CHECKS = "backend,frontend,lint,checks,e2e,parity"   # a pipeline with a lint job that compares on every pull request
 
 
 def mc(code: str, **env):
     """Run a snippet that imports merge-check.mjs under the given settings and prints one JSON value."""
-    names = "REQUIRED_CHECKS, besideGates, changesSuite, checkRunProblems, currentCheckRuns, gateStatus, isGate, needsReviewerApproval"
+    names = "REQUIRED_CHECKS, besideGates, changesSuite, checkRunProblems, currentCheckRuns, gateStatus, isGate, needsReviewerApproval, requiredChecks"
     r = subprocess.run(["node", "--input-type=module", "-e", f"import {{ {names} }} from {json.dumps((CI / 'merge-check.mjs').as_uri())};\n{code}"],
                        capture_output=True, text=True, env=gate_env(**env))
     assert r.returncode == 0, r.stderr
@@ -1026,10 +1055,10 @@ def test_merge_check_paths_follow_the_settings():
 
 
 def test_merge_check_requires_the_checks_the_templates_run_on_every_pull_request_or_the_ones_the_setting_names():
-    assert mc("console.log(JSON.stringify(REQUIRED_CHECKS));") == ["backend", "frontend", "e2e", "evidence-gate", "design-changes"]
+    assert mc("console.log(JSON.stringify(REQUIRED_CHECKS));") == ["backend", "frontend", "checks", "e2e", "evidence-gate"]
     assert mc("console.log(JSON.stringify(REQUIRED_CHECKS));", REQUIRED_CHECKS=SOURCE_CHECKS) == \
-        ["backend", "frontend", "lint", "e2e", "parity", "design-changes"]              # exactly these: no evidence gate
-    assert mc("console.log(JSON.stringify(REQUIRED_CHECKS));", REQUIRED_CHECKS=" ") == ["backend", "frontend", "e2e", "evidence-gate", "design-changes"]
+        ["backend", "frontend", "lint", "checks", "e2e", "parity"]                      # exactly these: no evidence gate
+    assert mc("console.log(JSON.stringify(REQUIRED_CHECKS));", REQUIRED_CHECKS=" ") == ["backend", "frontend", "checks", "e2e", "evidence-gate"]
 
 
 PASS_JS = "const HEAD = 'abcdef1234567890'; const pass = (name, id = 1) => ({ name, id, status: 'completed', conclusion: 'success' });\n"
@@ -1133,14 +1162,14 @@ def merge_state(files, checks=None, legacy="skipped", labels=(), reviews=None, s
     """What GitHub holds for pull request 7 of o/r: its files, its head's check runs (one workflow run), and main.
     Unless `reviews` is given (`()` for none), the reviewer has approved the head."""
     reviews = [APPROVED_ON_HEAD] if reviews is None else reviews
-    names = checks if checks is not None else ["backend", "frontend", "e2e", "evidence-gate", "design-changes"]
+    names = checks if checks is not None else ["backend", "frontend", "checks", "e2e", "evidence-gate"]
     runs = [{"name": n, "id": i + 1, "status": "completed", "conclusion": "success", "check_suite": {"id": 100}} for i, n in enumerate(names)]
     if legacy:
         name = "parity-legacy" if legacy == "skipped" else "parity-legacy (1)"     # a skipped matrix job reports under its bare name
         runs.append({"name": name, "id": 90, "status": "completed", "conclusion": legacy, "check_suite": {"id": 100}})
     api = {
         "repos/o/r/pulls/7": {"head": {"sha": HEAD_SHA}, "base": {"sha": BASE_SHA}, "labels": [{"name": l} for l in labels]},
-        "repos/o/r/pulls/7/files?per_page=100": [{"filename": f} for f in files],
+        "repos/o/r/pulls/7/files?per_page=100": [f if isinstance(f, dict) else {"filename": f} for f in files],
         f"repos/o/r/commits/{HEAD_SHA}/check-runs?per_page=100": {"check_runs": runs},
         f"repos/o/r/actions/runs?head_sha={HEAD_SHA}&per_page=100": {"workflow_runs": [{"id": 10, "workflow_id": 7, "check_suite_id": 100}]},
         "repos/o/r/actions/workflows/ci.yml/runs?event=schedule&branch=main&status=completed&per_page=20": {"workflow_runs": list(scheduled)},
@@ -1174,7 +1203,7 @@ def merge_check(tmp_path):
 def test_merge_check_command_lets_a_green_pull_request_merge_and_says_why_another_may_not(merge_check):
     status, out = merge_check(merge_state(["src/orders.ts"]))
     assert status == 0 and f"#7 may merge (head {HEAD_SHA[:7]}): every rule holds" in out, out
-    status, out = merge_check(merge_state(["src/orders.ts"], checks=["backend", "frontend", "e2e", "design-changes"]))
+    status, out = merge_check(merge_state(["src/orders.ts"], checks=["backend", "frontend", "checks", "e2e"]))
     assert status == 1 and "#7 may NOT merge" in out and f"evidence-gate: no run on the head commit {HEAD_SHA[:7]} (required)" in out
     assert merge_check(merge_state(["src/orders.ts"]), "seven")[0] == 2
     # main is red, and the last scheduled run failed on something other than infrastructure
@@ -1220,6 +1249,35 @@ def test_merge_check_command_holds_every_change_but_documents_to_the_reviewers_a
     # documents alone need no review
     status, out = merge_check(merge_state(["docs/system-design.md", "docs/decisions/DR-01.md", "AGENTS.md", "CLAUDE.md", "FINAL-REPORT.md"], reviews=()))
     assert status == 0 and "every rule holds" in out, out
+
+
+def test_merge_check_asks_a_document_pull_request_for_the_checks_job_only(merge_check):
+    docs = ["docs/system-design.md", "AGENTS.md"]
+    status, out = merge_check(merge_state(docs, checks=["checks"], reviews=()))
+    assert status == 0 and "every rule holds" in out, out
+    status, out = merge_check(merge_state(docs, checks=[], reviews=()))
+    assert status == 1 and f"checks: no run on the head commit {HEAD_SHA[:7]} (required)" in out
+    assert "backend" not in out and "e2e:" not in out
+    assert mc("console.log(JSON.stringify([requiredChecks(['docs/a.md']), requiredChecks(['docs/a.md', 'src/x.ts'])]));") == \
+        [["checks"], ["backend", "frontend", "checks", "e2e", "evidence-gate"]]
+    # a pipeline that runs the whole legacy suite on every pull request runs it on code: documents need none
+    assert merge_check(merge_state(docs, checks=["checks"], reviews=()), LEGACY_EVERY_PR="on")[0] == 0
+
+
+def test_merge_check_refuses_a_code_pull_request_whose_code_jobs_were_skipped(merge_check):
+    state = merge_state(["src/orders.ts"], checks=["checks", "backend", "frontend", "e2e", "evidence-gate"])
+    for run_ in state["api"][f"repos/o/r/commits/{HEAD_SHA}/check-runs?per_page=100"]["check_runs"]:
+        if run_["name"] != "checks":
+            run_["conclusion"] = "skipped"                  # a plan that called a code pull request documents only
+    status, out = merge_check(state)
+    assert status == 1 and all(f"{n}: skipped (required)" in out for n in ("backend", "frontend", "e2e", "evidence-gate")), out
+
+
+def test_a_file_renamed_into_docs_is_code_for_the_merge_check(merge_check):
+    renamed = {"filename": "docs/orders.ts", "previous_filename": "src/orders.ts", "status": "renamed"}
+    status, out = merge_check(merge_state([renamed], checks=["checks"], reviews=()))
+    assert status == 1 and "backend: no run on the head commit" in out and "has no APPROVED review" in out, out
+    assert merge_check(merge_state([{"filename": "docs/b.md", "previous_filename": "docs/a.md"}], checks=["checks"], reviews=()))[0] == 0
 
 
 def test_merge_check_refuses_an_approval_followed_by_changes_requested_on_the_head(merge_check):
@@ -1292,7 +1350,7 @@ def test_merge_check_on_github_takes_its_lists_from_the_script_whatever_the_envi
                 "UNREVIEWED_PATHS": "e2e/"}
     assert mc(code, **loosened) == [["backend"], False, True, False, ["ci/x.sh"]]                                # by hand: the settings are read
     assert mc(code, MERGE_GATE="1", **loosened) == \
-        [["backend", "frontend", "e2e", "evidence-gate", "design-changes"], True, False, True, ["src/x.ts"]]     # on GitHub: they are not
+        [["backend", "frontend", "checks", "e2e", "evidence-gate"], True, False, True, ["src/x.ts"]]     # on GitHub: they are not
     # where the suite lives is the workflow's to say, and is read
     assert mc("console.log(JSON.stringify(changesSuite(['web/e2e/specs/a.spec.ts'])));", MERGE_GATE="1", E2E_DIR="web") is True
 
