@@ -163,3 +163,23 @@ def test_ports_check_reads_an_ipv6_host_and_names_a_port_it_cannot_read(tmp_path
     assert "8443" in r.stdout
     assert 'warning: the host port of "${DB_PORT}:1433"' in r.stdout and "no default" in r.stdout, r.stdout
     assert 'warning: the host port of "published: $API_PORT"' in r.stdout, r.stdout
+
+
+def test_ports_check_skips_an_entry_only_for_a_variable_in_its_host_port(tmp_path):
+    """Cases of an independent re-check: a variable in the host address or the container port leaves the host port to
+    be checked; only a host port with no default is skipped, and the warning says so."""
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        s.listen()
+        port = s.getsockname()[1]
+        for entry in (f'"${{BIND}}:{port}:80"', f'"{port}:${{CP}}"', f'"${{BIND:-127.0.0.1}}:{port}:80"',
+                      f'"${{P:-${{Q:-{port}}}}}:80"', f'"${{P-{port}}}:80"'):
+            (tmp_path / "compose.yml").write_text(f"services:\n  w:\n    ports:\n      - {entry}\n")
+            r = busy_ports(tmp_path)
+            assert r.returncode == 1 and f"already in use: {port}" in r.stdout and "warning" not in r.stdout, (entry, r.stdout)
+    (tmp_path / "compose.yml").write_text('services:\n  w:\n    ports:\n      - "${P}:80"\n      - "${P3?err}:82"\n'
+                                          '      - "127.0.0.1:${P4:?err}:83"\n      - "${BIND}:9:${CP}"\n')
+    r = busy_ports(tmp_path)
+    warned = [l for l in r.stdout.splitlines() if "warning" in l]
+    assert len(warned) == 3 and all("host port of" in l and "variable with no default" in l for l in warned), r.stdout
+    assert "ports the application publishes: 9\n" in r.stdout, r.stdout                 # the fourth is read

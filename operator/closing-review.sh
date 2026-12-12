@@ -98,16 +98,20 @@ NAMES = re.compile(r"^(docker-)?compose(\.[\w.-]+)?\.ya?ml$")
 UNREAD = []                                            # entries whose host port is a variable with no default
 def host_ports(spec, entry=None):
     """The host ports of one `ports:` entry: "8080:80", "127.0.0.1:5432:5432", "[::1]:9090:90", "${P:-3000}:3000",
-    "8000-8001:80". A variable with no default cannot be read here: the entry is kept to be named, not skipped."""
+    "8000-8001:80". A variable takes its default (${P:-3000}, ${P-3000}, nested). A variable with no default in the
+    host port cannot be read here: the entry is kept to be named, not skipped; one in the host address or the container
+    port leaves the host port to be read."""
     raw = spec.strip().strip("'\"")
-    spec = re.sub(r"\$\{[^}:?-]*:?-([^}]*)\}", r"\1", raw)
-    if "$" in spec:
-        UNREAD.append(entry or raw); return []
+    spec = raw.replace("$$", "\0")                    # $$ is a literal $, not a variable
+    while (done := re.sub(r"\$\{\w+:?-([^${}]*)\}", r"\1", spec)) != spec: spec = done
+    spec = re.sub(r"\$\{[^{}]*\}|\$\w+", "$", spec)    # a variable with no default, as one mark with no colon
     spec = spec.split("/")[0]
     v6 = re.match(r"\[[^\]]*\]:(.*)$", spec)              # an IPv6 host address in brackets
     if v6: spec = v6.group(1)
     parts = spec.rsplit(":", 2) if spec.count(":") <= 2 else [spec]
     if len(parts) < 2: return []                       # a container port only: Docker picks the host port
+    if "$" in parts[-2]:
+        UNREAD.append(entry or raw); return []
     m = re.fullmatch(r"(\d+)(?:-(\d+))?", parts[-2])
     if not m: return []
     lo = int(m.group(1)); hi = int(m.group(2) or lo)
