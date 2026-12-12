@@ -340,3 +340,10 @@ def test_the_pipeline_and_the_merge_gate_agree_on_legacy_every_pr(tmp_path):
     assert "error: LEGACY_EVERY_PR is on in ci.yml and off in merge-gate.yml" in out, out
     gate.write_text(gate.read_text().replace(line, line.replace("# ", "")))      # ...and the rule asks for it on every pull request
     assert "LEGACY_EVERY_PR" not in run(tmp_path, "check").stdout
+
+
+def test_both_pipelines_start_on_a_retarget():
+    for name in ("ci.yml", "ci-node.yml"):
+        wf = (ROOT / "skills/ci-pipeline/templates/workflows" / name).read_text()
+        types = wf.split("\n  pull_request:\n")[1].split("types: [")[1].split("]")[0].split(", ")
+        assert "edited" in types, (name, types)

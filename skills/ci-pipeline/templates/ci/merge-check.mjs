@@ -6,8 +6,12 @@
 // .github/workflows/merge-gate.yml sets by running this script on GitHub, from the default branch:
 //   MERGE_GATE=1 node ci/merge-check.mjs --all-open --status
 // judges every open pull request and writes the status on each head: success, failure (the first reason), or pending
-// while a check is still running. A run by hand reports the same rule and sets nothing.
+// while a check is still running. A status sits on a commit, not on a pull request: when several open pull requests
+// share a head, the status written for it is the worst of their verdicts, whatever order they are judged in. A run by
+// hand reports the same rule and sets nothing.
 // Checks, on the pull request's head commit:
+//   0. the pull request's base is the repository's default branch: one into another branch is refused, never passed
+//      (its verdict would otherwise land on a head that a pull request into the default branch may share);
 //   1. every check run has completed, none failed or was cancelled, and the required ones passed: the job `checks`
 //      alone for a pull request that changes only documents (rule 5's documents; the pipeline skips every other job
 //      for it), REQUIRED_CHECKS for any other;
@@ -119,6 +123,22 @@ export function gateStatus(why) {
   const waiting = why.every((w) => /: still \w+$/.test(w));
   return { state: waiting ? 'pending' : 'failure', description: cut(`${why[0]}${more}`) };
 }
+/** The order of the states, best first: a head shared by several pull requests gets the worst. */
+export const STATE_RANK = ['success', 'pending', 'failure', 'error'];
+/** Per head commit, the status to write: the worst of the verdicts of the pull requests that share it, named by the
+ * pull request it comes from when there are several. `verdicts`: [{ number, head, status }] in any order. */
+export function statusPerHead(verdicts) {
+  const byHead = new Map();
+  for (const v of verdicts) byHead.set(v.head, [...(byHead.get(v.head) ?? []), v]);
+  const out = new Map();
+  for (const [head, vs] of byHead) {
+    const worst = vs.reduce((a, b) => (STATE_RANK.indexOf(b.status.state) > STATE_RANK.indexOf(a.status.state)
+      || (b.status.state === a.status.state && b.number < a.number) ? b : a));
+    const cut = (t) => (t.length > 140 ? `${t.slice(0, 137)}...` : t);
+    out.set(head, vs.length > 1 ? { ...worst.status, description: cut(`#${worst.number}: ${worst.status.description}`) } : worst.status);
+  }
+  return out;
+}
 /** Rule 1, over the head's check runs: the latest run of each name; why it may not merge (empty when it may). */
 export function checkRunProblems(runs, head, required = REQUIRED_CHECKS) {
   const latest = new Map();
@@ -153,12 +173,16 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   const reviewers = (process.env.REVIEWER_LOGINS || (MERGE_GATE ? '' : execFileSync('gh', ['variable', 'get', 'REVIEWER_LOGINS', '-R', repo], { encoding: 'utf8' })))
     .split(',').map((s) => s.trim()).filter(Boolean);
 
+  let defaultBranch;
   /** One pull request against the six rules: its head commit, and why it may not merge (empty when it may). */
   const judge = (pr) => {
     const why = [];
     const p = one(`repos/${repo}/pulls/${pr}`);
     const head = p.head.sha;
     const labels = p.labels.map((l) => l.name);
+    // 0
+    defaultBranch ??= one(`repos/${repo}`).default_branch;
+    if (!defaultBranch || p.base?.ref !== defaultBranch) why.push(`the base is not the default branch (${p.base?.ref ?? 'unknown'} into which it merges; the gate passes only pull requests into ${defaultBranch || 'the default branch'})`);
     // A renamed file counts by both its names: a code file moved under docs/ is still a change to code.
     const files = [...new Set(api(`repos/${repo}/pulls/${pr}/files?per_page=100`).flatMap((f) => [f.filename, f.previous_filename].filter(Boolean)))];
 
@@ -228,6 +252,7 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
   // main going red or green) and a run that was replaced in the queue loses nothing.
   let failed = false;
   const target = process.env.GITHUB_RUN_ID ? `${process.env.GITHUB_SERVER_URL ?? 'https://github.com'}/${repo}/actions/runs/${process.env.GITHUB_RUN_ID}` : '';
+  const verdicts = [];
   for (const open of api(`repos/${repo}/pulls?state=open&per_page=100`)) {
     let verdict, status;
     try { verdict = judge(String(open.number)); say(open.number, verdict); status = gateStatus(verdict.why); } catch (e) {
@@ -235,12 +260,17 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
       console.log(`#${open.number} could not be judged: ${String(e.stderr ?? e.message ?? e).trim()}`);
       verdict = { head: open.head.sha }; status = { state: 'error', description: 'the merge rule could not be checked; see the merge-gate run' };
     }
-    if (!setStatus) continue;
-    try {
-      execFileSync('gh', ['api', '-X', 'POST', `repos/${repo}/statuses/${verdict.head}`, '-f', `state=${status.state}`, '-f', 'context=merge-gate',
-        '-f', `description=${status.description}`, ...(target ? ['-f', `target_url=${target}`] : [])], { stdio: ['ignore', 'ignore', 'pipe'] });
-      console.log(`  merge-gate on ${verdict.head.slice(0, 7)}: ${status.state}`);
-    } catch (e) { failed = true; console.log(`  could not set merge-gate on ${verdict.head.slice(0, 7)}: ${String(e.stderr ?? e).trim()}`); }
+    verdicts.push({ number: open.number, head: verdict.head, status });
+  }
+  if (setStatus) {
+    // One status per head, the worst of the pull requests that share it: the status sits on the commit.
+    for (const [head, status] of statusPerHead(verdicts)) {
+      try {
+        execFileSync('gh', ['api', '-X', 'POST', `repos/${repo}/statuses/${head}`, '-f', `state=${status.state}`, '-f', 'context=merge-gate',
+          '-f', `description=${status.description}`, ...(target ? ['-f', `target_url=${target}`] : [])], { stdio: ['ignore', 'ignore', 'pipe'] });
+        console.log(`merge-gate on ${head.slice(0, 7)}: ${status.state}`);
+      } catch (e) { failed = true; console.log(`could not set merge-gate on ${head.slice(0, 7)}: ${String(e.stderr ?? e).trim()}`); }
+    }
   }
   process.exit(failed ? 1 : 0);
 }

@@ -1213,7 +1213,8 @@ def merge_state(files, checks=None, legacy="skipped", labels=(), reviews=None, s
         name = "parity-legacy" if legacy == "skipped" else "parity-legacy (1)"     # a skipped matrix job reports under its bare name
         runs.append({"name": name, "id": 90, "status": "completed", "conclusion": legacy, "check_suite": {"id": 100}})
     api = {
-        "repos/o/r/pulls/7": {"head": {"sha": HEAD_SHA}, "base": {"sha": BASE_SHA}, "labels": [{"name": l} for l in labels]},
+        "repos/o/r": {"default_branch": "main"},
+        "repos/o/r/pulls/7": {"head": {"sha": HEAD_SHA}, "base": {"sha": BASE_SHA, "ref": "main"}, "labels": [{"name": l} for l in labels]},
         "repos/o/r/pulls/7/files?per_page=100": [f if isinstance(f, dict) else {"filename": f} for f in files],
         f"repos/o/r/commits/{HEAD_SHA}/check-runs?per_page=100": {"check_runs": runs},
         f"repos/o/r/actions/runs?head_sha={HEAD_SHA}&per_page=100": {"workflow_runs": [{"id": 10, "workflow_id": 7, "check_suite_id": 100}]},
@@ -1367,7 +1368,7 @@ def test_merge_check_command_names_no_repository_of_its_own(merge_check):
     assert merge_check(state, repository=None)[0] == 0                    # the repository of the checkout, as gh names it
     status, out = merge_check({**state, "repo": ""}, repository=None)
     assert status == 2 and "set GITHUB_REPOSITORY to owner/repository" in out
-    other = json.loads(json.dumps(state).replace("repos/o/r/", "repos/o/other/"))
+    other = json.loads(json.dumps(state).replace("repos/o/r/", "repos/o/other/").replace('"repos/o/r"', '"repos/o/other"'))
     assert merge_check(other, repository="o/other")[0] == 0
 
 
@@ -1608,3 +1609,55 @@ def test_switch_check_refuses_a_skipped_dotnet_test_and_passes_the_shipped_suite
     assert switch_check(str(tmp_path))[0] == 0, "an object initialiser is not an attribute"
     status, out = switch_check(str(ROOT / "skills/parity-e2e/templates"))
     assert status == 0, out                                                             # the scaffold's own suite is not refused
+
+
+# A status sits on a commit, not on a pull request: a documents pull request into a side branch must not pass the head
+# that a code pull request into the default branch shares.
+
+def side_branch_state(order):
+    """Branch b1 holds code; b2 adds a document on top. Pull request 7 is b2 into b1 (documents only), 8 the same head
+    into main (code, approved, every check green). `order`: the order in which GitHub lists them."""
+    state = merge_state(["docs/note.md"], reviews=())
+    second_pull_request(state, 8, HEAD_SHA, lambda runs: None)
+    state["api"]["repos/o/r/pulls/7"] = {**state["api"]["repos/o/r/pulls/7"], "base": {"sha": "c" * 40, "ref": "b1"}}
+    state["api"]["repos/o/r/pulls/8/files?per_page=100"] = [{"filename": "docs/note.md"}, {"filename": "src/app.ts"}]
+    state["api"]["repos/o/r/pulls/8/reviews?per_page=100"] = []
+    state["api"]["repos/o/r/pulls?state=open&per_page=100"] = [{"number": n, "head": {"sha": HEAD_SHA}} for n in order]
+    return state
+
+
+def test_merge_check_refuses_a_pull_request_whose_base_is_not_the_default_branch(merge_check):
+    state = side_branch_state([7])
+    status, out = merge_check(state)
+    assert status == 1 and "base is not the default branch" in out, out
+    state["api"]["repos/o/r/pulls/7"]["base"]["ref"] = "main"
+    assert merge_check(state)[0] == 0
+
+
+def test_merge_check_writes_the_worst_verdict_of_the_pull_requests_that_share_a_head_in_either_order(merge_check, tmp_path):
+    for order in ([7, 8], [8, 7]):
+        status, out = merge_check(side_branch_state(order), "--all-open", "--status", MERGE_GATE="1", REVIEWER_LOGINS=REVIEWER)
+        sent = [dict(f.split("=", 1) for f in w[3:] if f != "-f") for w in writes(tmp_path)]
+        assert [s["state"] for s in sent] == ["failure"], (order, sent, out)
+    # the code pull request approved: the documents one into b1 still holds the head back
+    for order in ([7, 8], [8, 7]):
+        state = side_branch_state(order)
+        state["api"]["repos/o/r/pulls/8/reviews?per_page=100"] = [APPROVED_ON_HEAD]
+        merge_check(state, "--all-open", "--status", MERGE_GATE="1", REVIEWER_LOGINS=REVIEWER)
+        sent = [dict(f.split("=", 1) for f in w[3:] if f != "-f") for w in writes(tmp_path)]
+        assert [s["state"] for s in sent] == ["failure"] and "#7" in sent[0]["description"], (order, sent)
+        # the side pull request closed: the one into main alone decides
+        state["api"]["repos/o/r/pulls?state=open&per_page=100"] = [{"number": 8, "head": {"sha": HEAD_SHA}}]
+        merge_check(state, "--all-open", "--status", MERGE_GATE="1", REVIEWER_LOGINS=REVIEWER)
+        assert [w[3:][1] for w in writes(tmp_path)] == ["state=success"]
+
+
+def test_merge_check_judges_a_retargeted_pull_request_on_its_new_base(merge_check):
+    # documents only, into b1: refused; the same pull request retargeted to main, now listing code: judged as code
+    state = side_branch_state([7])
+    assert "base is not the default branch" in merge_check(state)[1]
+    state["api"]["repos/o/r/pulls/7"]["base"]["ref"] = "main"
+    state["api"]["repos/o/r/pulls/7/files?per_page=100"] = [{"filename": "docs/note.md"}, {"filename": "src/app.ts"}]
+    status, out = merge_check(state)
+    assert status == 1 and "has no APPROVED review" in out and "base is not" not in out, out
+

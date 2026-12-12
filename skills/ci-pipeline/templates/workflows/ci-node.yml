@@ -6,7 +6,10 @@ name: ci
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled]
+    # `edited`: a pull request retargeted to another base is judged afresh. An edit of the title or the description
+    # starts a run as a label does: the pull-request group cancels the run in progress on the same head, the new run
+    # runs every job again, and the merge rule reads only the newest run on the head.
+    types: [opened, synchronize, reopened, ready_for_review, labeled, unlabeled, edited]
   push:
     branches: [main]
   schedule:
