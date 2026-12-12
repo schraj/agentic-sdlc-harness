@@ -1,7 +1,7 @@
 # agentic-sdlc-harness
 
 The harness one person uses to run measured, agent-driven rebuilds of a legacy web application, and
-the first results.
+the results so far.
 
 A coding agent is given a legacy application and a brief. It analyses the code, writes requirements,
 designs a replacement, builds it, and shows by tests run against both applications that the new one
@@ -45,11 +45,11 @@ carries on.
 | [`review/`](review/) | How the closing reviews are organised |
 | [`skills/`](skills/) | The agent skills the brief names, as used in the runs, with `actions/` and `tests/`. `ci-pipeline` builds a CI that is fast from the first commit, with an optional two-tier mode (one repository variable, on in a build run, off at handover) that enforces "merge nothing while main is red" |
 | [`tools/`](tools/) | `req-view.py` (the requirements page), `trace.py`, a GitHub App token helper |
-| [`results/`](results/) | [First results](results/results.md) and the [lessons](results/lessons.md) they support |
+| [`results/`](results/) | [Results so far](results/results.md) and the [lessons](results/lessons.md) they support |
 
 ## Headline results
 
-- **Three completed runs.** Behaviour recovered, scored against a held-out inventory of legacy behaviours
+- **Seven completed runs, three of them scored this way.** Behaviour recovered, scored against a held-out inventory of legacy behaviours
   by two independent scorers (one per model family) that built nothing: run 1, 94.4% / 90.3%; run 2,
   90.3% / 82.4%; run 3 (whole application), 94.2% / 90.3%. The inventory is not published,
   and these numbers measure recovery of legacy behaviour only.
@@ -65,12 +65,18 @@ carries on.
 - **Found only when someone opened the running application:** it ships no stylesheet, and following
   its README from a fresh clone does not give a working application. No score, review or report had
   flagged this.
-- **Run 4** (one feature, every stage and gate) is in progress, and is the first run to include the
-  closing reviews and the fix round. No outcome yet.
+- **Run 4** (one feature, every stage and gate) was the first run to include the closing reviews and
+  the fix round: 43 findings, 5 of them high; after one fix round a re-check found 2 of the 5 fixed and
+  3 partly fixed. It cost at least $627 and 179 minutes of the operator's time.
+- **Runs 5 to 7** rebuilt a second, small application three times from scratch, about a day each. The
+  operator's minutes fell from 130 to 113 to 52. In run 7 an adversarial reviewer showed that a removed
+  check with its test skipped passed every automated gate; that hole is now closed in the templates,
+  and the change has not yet been used in a run.
 
 ## Limitations
 
-- One legacy application, one operator. Nothing has been repeated.
+- Two legacy applications, one of them small and written for the test; one operator. Nothing has been
+  repeated by a second person.
 - The process changed between runs, so no two runs are a controlled comparison.
 - The recovery figures cannot be checked from here, and the two post-run checks differ by as much as
   the runs do.
