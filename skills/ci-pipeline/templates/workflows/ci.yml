@@ -133,7 +133,7 @@ __SETUP_BUN__      - run: __PM_INSTALL__
           PR: ${{ github.event.pull_request.number }}
           PR_CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
-      # A test switched off in the source (skip, only, todo, fixme, fail, fails, skipIf, runIf; `Skip =` in C#) fails here,
+      # A test switched off in the source (it.skip, it.fails, test.fixme, { skip: true }; `Skip =` in C#) fails here,
       # before anything runs: ci/junit-check.mjs sees only what a report shows, and Vitest's `it.fails` shows nothing.
       - name: no test is switched off
         run: node ci/test-switch-check.mjs

@@ -1624,6 +1624,72 @@ def test_switch_check_refuses_a_skipped_dotnet_test_and_passes_the_shipped_suite
     assert status == 0, out                                                             # the scaffold's own suite is not refused
 
 
+SWITCHED_OFF_TOO = [
+    "import { it } from 'vitest';\nconst k = 'fails';\nit[k]('a', () => {});",
+    "import { it } from 'vitest';\nReflect.get(it, 'fails')('a', () => {});",
+    "import { it } from 'vitest';\nit.fails('a', () => {});",
+    "import { test } from 'bun:test';\ntest.failing('a', () => {});",
+    "import { it } from 'vitest';\nit.todoIf(c)('a', () => {});",
+    "import { test } from 'bun:test';\ntest.if(c)('a', () => {});",
+    "import { it } from 'vitest';\nit.fa\\u0069ls('a', () => {});",
+    "import { it } from 'vitest';\nit['\\x66ails']('a', () => {});",
+    "import { it } from 'vitest';\nit[`${'fa'}ils`]('a', () => {});",
+    "import { it } from 'vitest';\nconst off = Reflect.get(it, 'skip');\noff('a', () => {});",
+    "import { it } from 'vitest';\nit?.skip('a', () => {});",
+    "import { test } from '@playwright/test';\ntest('a', async ({}, testInfo) => { testInfo.fixme(); });",
+    "import { test } from 'node:test';\ntest('a', (t) => { t.skip(); });",
+    "import { it } from 'vitest';\nconst x = it;\nx.skip('a', () => {});",
+    "import { it } from 'vitest';\nit('a', { skip }, () => {});",
+    "import { test } from '@playwright/test';\ntest.describe.configure({ mode: 'serial' });\ntest.describe['only']('a', () => {});",
+    "import { test } from '@playwright/test';\ntest('a', async () => { test.info().annotations.push({ type: 'skip' }); });",
+]
+SWITCHED_ON_TOO = [
+    "import { test, expect } from '@playwright/test';\ntest('a', async ({ request }) => {\n"
+    "  const res = await request.get('/api/todos', { params: { skip: 0, limit: 10 } });\n"
+    "  const body = await res.json();\n  expect(body[0].todo).toBe('Buy milk');\n"
+    "  await request.post('/api/todos', { data: { todo: 'x', completed: false } });\n"
+    "  if (!res.ok()) assert.fail('x');\n});",
+    "import { it } from 'vitest';\n// it.skip would switch this off; /* it.only */ too\nit('a', () => {});",
+    "// spec lint: refuse switched-off tests\nconst BANNED = ['skip', 'only', 'fixme'];\n"
+    "export const check = (src) => BANNED.filter((n) => new RegExp(`test\\\\.${n}\\\\(`).test(src));",
+    "import test from 'node:test'; import assert from 'node:assert';\n"
+    "test('refuses a skipped spec', () => { assert.deepEqual(check(\"test.skip('x', () => {})\"), ['skip']); });",
+    "import { it } from 'vitest';\nit('a', { skip: false, concurrent: true }, () => {});\nit.concurrent('b', () => {});",
+    "import { it } from 'vitest';\nit('a', () => { const re = /it.skip('/; expect(re.test(\"x\")).toBe(false); });",
+    "import { test } from '@playwright/test';\ntest('a', async ({ context }) => { const page = await context.newPage(); const c = context; });",
+    "import { it } from 'vitest';\nconst t = (k) => k;\nit('a', () => { expect(t('skip')).toBe('skip'); const label = t; });",
+]
+
+
+def test_switch_check_refuses_what_hides_behind_a_variable_a_reflection_an_escape_or_another_runner():
+    found = js(imp("test-switch-check.mjs", "switchedOff") + f"console.log(JSON.stringify({json.dumps(SWITCHED_OFF_TOO)}.map((c) => switchedOff(c, 'x.test.ts').length)));")
+    assert all(found), [c for c, n in zip(SWITCHED_OFF_TOO, found) if not n]
+
+
+def test_switch_check_passes_honest_files_that_name_the_switches_as_data(tmp_path):
+    found = js(imp("test-switch-check.mjs", "switchedOff") + f"console.log(JSON.stringify({json.dumps(SWITCHED_ON_TOO)}.map((c) => switchedOff(c, 'e2e/x.spec.ts'))));")
+    assert found == [[]] * len(SWITCHED_ON_TOO), [(c, n) for c, n in zip(SWITCHED_ON_TOO, found) if n]
+    cs = tmp_path / "tests/PagingTests.cs"
+    cs.parent.mkdir(parents=True)
+    cs.write_text("public class PagingTests { [Fact] public void Pages() { var q = new[] { new Page { Skip = 10, Take = 5 } }; "
+                  "int[] a = [ new Page { Skip = 1 }.Skip ]; } }\n// [Fact(Skip = \"x\")]\n")
+    assert switch_check(str(tmp_path)) == (0, "test-switch-check: 1 test file(s), none switched off\n")
+
+
+def test_switch_check_refuses_an_ignored_dotnet_test_only_in_a_test_attribute(tmp_path):
+    cs = tmp_path / "tests/T.cs"
+    cs.parent.mkdir(parents=True)
+    for attr in ('[Theory(Skip = "x")]', '[Test, Ignore("later")]', '[TestMethod]\n[Ignore]', '[Explicit]', '[TestCase(1), Explicit("slow")]',
+                 '[Xunit.Fact(Skip = "x")]', '[FactAttribute(Skip = "x")]'):
+        cs.write_text(f"public class T {{\n  {attr}\n  public void A() {{}}\n}}\n")
+        status, out = switch_check(str(tmp_path))
+        assert status == 1 and ("T.cs:2:" in out or "T.cs:3:" in out), (attr, out)
+    for honest in ('[Fact]\n  public void A() { var p = new Page { Skip = 10 }; }', '[Fact(DisplayName = "Skip = x")]',
+                   '[Trait("Skip", "x")]', '[Fact]\n  public void A() { var s = items[Skip = 1]; }'):
+        cs.write_text(f"public class T {{\n  {honest}\n  public void B() {{}}\n}}\n")
+        assert switch_check(str(tmp_path))[0] == 0, honest
+
+
 # A status sits on a commit, not on a pull request: a documents pull request into a side branch must not pass the head
 # that a code pull request into the default branch shares.
 
