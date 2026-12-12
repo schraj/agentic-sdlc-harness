@@ -6,7 +6,7 @@
                       --frontend-dir DIR --frontend-dist DIR
                       [--pm npm|bun] [--e2e-dir .] [--requirements PATH] [--dotnet-version 10.0.x]
                       [--node-version 22] [--repo .] [--force]
-  ci_setup.py check [--repo .]
+  ci_setup.py check [--repo .] [--step-proofs docs/ci-step-proofs.md]
 
 install renders .github/workflows/ci.yml (kept if it exists, unless --force), copies the ci/ hook stubs that
 don't exist yet and the ci/ pipeline scripts (the E2E plan, pull-request selection, the red-main item and report,
@@ -17,6 +17,11 @@ run is pinned to one process version. Re-run install to refresh .agentic/ after 
 
 check fails when placeholders or hook stubs remain, a path or a ci/ script the workflow names doesn't exist, test
 projects lack the JUnit logger, the frontend has no test:ci script (or leaves $JUNIT_OUTPUT unquoted), or actionlint (when installed) reports problems.
+With --step-proofs FILE it also fails while a `run:` step of ci.yml has no row in FILE showing that the step can fail:
+a Markdown table row `| job | step | the break made | URL of the red run |`, the step named by its `name:` or, without
+one, by the first line of its command. Steps named `infra: …` (the environment, not the code), steps that run only
+after a failure (`if: failure() …`, which report it) and steps that cannot fail by design (a command ending in `|| true`,
+the time budget, which reports and never fails) need no row.
 """
 from __future__ import annotations
 
@@ -129,6 +134,77 @@ def workflow_paths(text: str) -> dict[str, str]:
     return {k: v.strip().strip('"') for k, v in pairs if k not in NON_PATH_ENV and not k.endswith(('_PASSWORD', '_URL'))}
 
 
+def proof_steps(text: str) -> list[tuple[str, str]]:
+    """The `run:` steps of a workflow that must be shown to fail once: (job, step), the step named by its `name:` or by the
+    first line of its command, without a trailing shell comment. Read line by line (no YAML library: this script runs on
+    the standard library). Leaves out steps named `infra: …`, steps that run only after a failure, and steps that cannot
+    fail by design (`|| true`, ci/time-budget.mjs)."""
+    lines = text.splitlines()
+    out, job, i = [], None, 0
+    in_jobs = False
+    while i < len(lines):
+        line = lines[i]
+        if re.match(r"^jobs:\s*$", line):
+            in_jobs = True
+        elif in_jobs and (m := re.match(r"^  ([\w-]+):\s*$", line)):
+            job = m.group(1)
+        elif in_jobs and job and (m := re.match(r"^(\s+)- (.*)$", line)) and len(m.group(1)) > 4:
+            indent = len(m.group(1))
+            body = [" " * (indent + 2) + m.group(2)]
+            i += 1
+            while i < len(lines) and (not lines[i].strip() or len(lines[i]) - len(lines[i].lstrip()) > indent):
+                body.append(lines[i])
+                i += 1
+            keys = {}
+            for j, b in enumerate(body):
+                km = re.match(rf"^ {{{indent + 2}}}([\w-]+):\s?(.*)$", b)
+                if not km:
+                    continue
+                key, val = km.group(1), km.group(2).strip()
+                if val in ("|", ">", "|-", ">-", "|+", ">+"):
+                    block = [x.strip() for x in body[j + 1:] if x.strip() and len(x) - len(x.lstrip()) > indent + 2]
+                    val = block[0] if block else ""
+                elif not val.startswith(("'", '"')):
+                    val = re.sub(r"\s+#.*$", "", val)
+                keys[key] = val
+            name = keys.get("name", "").strip().strip("'\"")
+            cond = keys.get("if", "").replace("${{", "").strip()
+            command = "\n".join(body)
+            never_fails = re.search(r"\|\|\s*true\s*$", keys.get("run", "")) or "ci/time-budget.mjs" in command
+            if "run" in keys and not name.startswith("infra:") and not cond.startswith("failure()") and not never_fails:
+                label = name or re.sub(r"\s+#.*$", "", keys["run"]).strip()
+                out.append((job, " ".join(label.split())))
+            continue
+        i += 1
+    return out
+
+
+PROOF_URL = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/actions/runs/\d+(?:/(?:job|attempts)/\d+)?")
+
+
+def step_proof_problems(workflow: str, proofs: Path, shown: str) -> list[str]:
+    """Why the proof file does not show every step of the workflow failing once (empty when it does)."""
+    if not proofs.is_file():
+        return [f"{shown} missing: break each step of ci.yml once and record the red run (the ci-pipeline skill, install step 5)"]
+    rows = {}
+    for line in proofs.read_text().splitlines():
+        if not line.strip().startswith("|"):
+            continue
+        cells = [c.strip() for c in re.split(r"(?<!\\)\|", line.strip().strip("|"))]
+        if len(cells) < 4 or set("".join(cells[:2])) <= set("-: ") or cells[0].lower() == "job":
+            continue
+        job, step = cells[0].strip("`"), " ".join(cells[1].strip("`").replace("\\|", "|").split())
+        rows[(job, step)] = (cells[2], " ".join(cells[3:]))
+    errs = []
+    for job, step in proof_steps(workflow):
+        row = rows.get((job, step))
+        if row is None:
+            errs.append(f"{shown}: job {job}, step `{step}`: no proof that it can fail (a row: job, step, the break made, the URL of the red run)")
+        elif not row[0] or not PROOF_URL.search(row[1]):
+            errs.append(f"{shown}: job {job}, step `{step}`: the row needs the break made and the URL of the red run (https://github.com/<owner>/<repo>/actions/runs/<id>)")
+    return errs
+
+
 def cmd_check(a) -> int:
     repo = Path(a.repo)
     errs, notes = [], []
@@ -188,6 +264,8 @@ def cmd_check(a) -> int:
         # an unquoted $JUNIT_OUTPUT splits on spaces in the path, and the runner misreads the rest as arguments
         if re.search(r"""(?<!["'])\$\{?JUNIT_OUTPUT""", scripts.get("test:ci", "")):
             errs.append(f'{pkg}: quote $JUNIT_OUTPUT in test:ci ("$JUNIT_OUTPUT"); paths may contain spaces')
+    if getattr(a, "step_proofs", None) and wf.is_file():
+        errs += step_proof_problems(wf.read_text(), repo / a.step_proofs, a.step_proofs)
     if not (repo / ".agentic" / "VERSION").is_file():
         errs.append(".agentic/ not vendored: run install")
     if shutil.which("actionlint") and wf.is_file():
@@ -218,6 +296,7 @@ def main(argv=None) -> int:
     p.add_argument("--force", action="store_true")
     p = sub.add_parser("check")
     p.add_argument("--repo", default=".")
+    p.add_argument("--step-proofs", metavar="FILE", help="also fail while a run: step of ci.yml has no row in FILE (the red run that shows it can fail)")
     a = ap.parse_args(argv)
     if a.cmd == "install":
         need = ("backend_dir",) if a.backend == "node" else ("backend_solution", "backend_project")

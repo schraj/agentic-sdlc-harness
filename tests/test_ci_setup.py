@@ -250,3 +250,48 @@ def test_both_templates_raise_the_alarm_on_any_failed_job_on_main():
         assert {"backend", "frontend", "e2e-full"} <= set(needs) and ("e2e-plan" in needs or "checks" in needs), (name, needs)
         assert "contains(needs.*.result, 'failure')" in alarm.split("if:")[1].split("\n")[0], name
         assert "SUITE: ${{ contains(needs.*.result, 'failure') && 'failure' || 'success' }}" in alarm, name
+
+
+def load_ci_setup():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("ci_setup", TOOL)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+RUN_URL = "https://github.com/o/app/actions/runs/{}"
+
+
+def test_check_flags_a_step_with_no_proof(tmp_path):
+    make_app(tmp_path)
+    run(tmp_path, "install", *ARGS)
+    steps = load_ci_setup().proof_steps((tmp_path / ".github/workflows/ci.yml").read_text())
+    jobs = {j for j, _ in steps}
+    assert {"backend", "frontend", "e2e-plan", "e2e-smoke", "e2e-full", "parity-legacy", "parity", "deploy"} <= jobs | {"checks"}, jobs
+    labels = [s for _, s in steps]
+    assert 'dotnet restore "$BACKEND_SOLUTION"' in labels and "the suite has tests" in labels and "start the app" in labels
+    assert not any(s.startswith("infra:") for s in labels)                       # the environment's steps are not the code's
+    assert not any("Infrastructure failure" in s or "infrastructure::" in s for s in labels)   # a report of a failure cannot fail
+    assert not any("time-budget" in s or s.endswith("|| true") for s in labels)    # nor can a step that reports by design
+    proofs = tmp_path / "docs/ci-step-proofs.md"
+    proofs.parent.mkdir()
+
+    def write(rows):
+        proofs.write_text("# CI step proofs\n\n| Job | Step | Break | Red run |\n|---|---|---|---|\n" + "".join(
+            f"| {j} | `{s.replace('|', chr(92) + '|')}` | broke it | [run]({url}) |\n" for j, s, url in rows))
+
+    def problems():
+        out = run(tmp_path, "check", "--step-proofs", "docs/ci-step-proofs.md").stdout
+        return [l for l in out.splitlines() if "ci-step-proofs" in l and l.startswith("error:")]
+
+    assert any("missing" in l for l in problems())                                # no file: every step is unproven
+    write([(j, s, RUN_URL.format(i)) for i, (j, s) in enumerate(steps)])
+    assert problems() == []
+    write([(j, s, RUN_URL.format(i)) for i, (j, s) in enumerate(steps) if (j, s) != ("backend", 'dotnet restore "$BACKEND_SOLUTION"')])
+    assert problems() == ['error: docs/ci-step-proofs.md: job backend, step `dotnet restore "$BACKEND_SOLUTION"`: no proof that it can fail '
+                          '(a row: job, step, the break made, the URL of the red run)']
+    write([(j, s, RUN_URL.format(i) if j != "frontend" else "a red run") for i, (j, s) in enumerate(steps)])
+    assert problems() and all("frontend" in l and "URL" in l for l in problems())
+    # without the option the check is as before
+    assert "ci-step-proofs" not in run(tmp_path, "check").stdout
