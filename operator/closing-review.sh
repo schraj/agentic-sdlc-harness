@@ -95,10 +95,17 @@ busy_ports() { # CLONE ; exits 1, naming them, if a port the application's compo
 import os, re, socket, sys
 root = sys.argv[1]
 NAMES = re.compile(r"^(docker-)?compose(\.[\w.-]+)?\.ya?ml$")
-def host_ports(spec):
-    """The host ports of one `ports:` entry: "8080:80", "127.0.0.1:5432:5432", "${P:-3000}:3000", "8000-8001:80"."""
-    spec = re.sub(r"\$\{[^}:]*:?-([^}]*)\}", r"\1", spec.strip().strip("'\""))
+UNREAD = []                                            # entries whose host port is a variable with no default
+def host_ports(spec, entry=None):
+    """The host ports of one `ports:` entry: "8080:80", "127.0.0.1:5432:5432", "[::1]:9090:90", "${P:-3000}:3000",
+    "8000-8001:80". A variable with no default cannot be read here: the entry is kept to be named, not skipped."""
+    raw = spec.strip().strip("'\"")
+    spec = re.sub(r"\$\{[^}:?-]*:?-([^}]*)\}", r"\1", raw)
+    if "$" in spec:
+        UNREAD.append(entry or raw); return []
     spec = spec.split("/")[0]
+    v6 = re.match(r"\[[^\]]*\]:(.*)$", spec)              # an IPv6 host address in brackets
+    if v6: spec = v6.group(1)
     parts = spec.rsplit(":", 2) if spec.count(":") <= 2 else [spec]
     if len(parts) < 2: return []                       # a container port only: Docker picks the host port
     m = re.fullmatch(r"(\d+)(?:-(\d+))?", parts[-2])
@@ -119,13 +126,15 @@ for d, dirs, files in os.walk(root):
             if m:
                 block = indent
                 if m.group(1).startswith("["):          # ports: ["8080:80", ...]
-                    for item in m.group(1).strip("[]").split(","): ports.update(host_ports(item))
+                    for item in re.findall(r"'[^']*'|\"[^\"]*\"|[^,\s\[\]][^,\]]*", m.group(1)[1:]): ports.update(host_ports(item))
                     block = None
                 continue
             if block is None: continue
             if indent < block or (indent == block and not text.lstrip().startswith("-")): block = None; continue
             m = re.match(r"\s*(?:-\s*)?published:\s*(.+)$", text)    # the long form: - target: 80 / published: 8080
-            if m: ports.update(host_ports(m.group(1).strip().strip("'\"") + ":0")); continue
+            if m:
+                value = m.group(1).strip().strip("'\"")
+                ports.update(host_ports(value + ":0", f"published: {value}")); continue
             m = re.match(r"\s*-\s*(.+)$", text)
             if m and not re.match(r"[\w-]+:\s", m.group(1)): ports.update(host_ports(m.group(1)))
 def listening(port):
@@ -136,6 +145,8 @@ def listening(port):
     return False
 busy = sorted(p for p in ports if listening(p))
 print("   ports the application publishes: " + (" ".join(map(str, sorted(ports))) or "none found"))
+for entry in UNREAD:
+    print(f'   warning: the host port of "{entry}" is a variable with no default, so it is not checked: check it by hand')
 if busy:
     print("   already in use: " + " ".join(map(str, busy)))
     sys.exit(1)

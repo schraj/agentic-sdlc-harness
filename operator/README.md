@@ -52,7 +52,7 @@ continue past the design gate only on an approval that is newer than the last ch
 |---|---|
 | `build.sh` | The driver: `setup`, `launch`, `resume`, `ask`, `status`, `close`, `auth`, `protect`, `snapshot`, `stop-containers`. Usage at the top of the file. `DRY=1` prints what `setup` and `close` would change |
 | `launch-build.sh` | Starts one headless session as the arm user. Installed root-owned in the arm user's home by `setup` |
-| `closing-review.sh` | The closing reviews at the closing-review gate (see `../review/README.md`). It first stops the run's containers and refuses to start while a port the application's compose files publish is in use. The reviewers' rubric and prompts are not included |
+| `closing-review.sh` | The closing reviews at the closing-review gate (see `../review/README.md`). It first stops the run's containers and refuses to start while a port the application's compose files publish is in use (a host port given by a variable with no default is named in a warning, not checked). The reviewers' rubric and prompts are not included |
 | `after-close.sh` | Two repairs after a close: put a closed run's session back so the agent can still be asked a question, and archive its workspaces |
 | `ci_cost.py` | Runs and runner minutes per merged pull request of the run's application repository, by workflow and by job. `close` writes them to `RUN/ci-cost.txt` and the summary. Standard library and `gh` |
 | `snapshot.py` | Saves both repositories at a gate and restores them into a new run's empty repositories (see "Snapshots and replays"). Standard library only |

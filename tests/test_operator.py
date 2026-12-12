@@ -115,3 +115,19 @@ def test_ports_check_passes_when_nothing_listens(tmp_path):
     r = busy_ports(tmp_path)
     assert r.returncode == 0, r.stdout + r.stderr
     assert str(port) in r.stdout
+
+
+def test_ports_check_reads_an_ipv6_host_and_names_a_port_it_cannot_read(tmp_path):
+    with socket.socket(socket.AF_INET6) as s:
+        s.bind(("::1", 0))
+        s.listen()
+        port = s.getsockname()[1]
+        (tmp_path / "docker-compose.yml").write_text(
+            "services:\n  web:\n    ports:\n"
+            f'      - "[::1]:{port}:90"\n      - "${{DB_PORT}}:1433"\n      - "8443:443"\n'
+            "  api:\n    ports:\n      - target: 80\n        published: \"$API_PORT\"\n")
+        r = busy_ports(tmp_path)
+    assert r.returncode == 1 and f"already in use: {port}" in r.stdout, r.stdout + r.stderr
+    assert "8443" in r.stdout
+    assert 'warning: the host port of "${DB_PORT}:1433"' in r.stdout and "no default" in r.stdout, r.stdout
+    assert 'warning: the host port of "published: $API_PORT"' in r.stdout, r.stdout
