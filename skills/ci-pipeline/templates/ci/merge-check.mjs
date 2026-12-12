@@ -23,7 +23,9 @@
 //      head commit. Documents are the paths in UNREVIEWED_PATHS (docs/, AGENTS.md, CLAUDE.md, FINAL-REPORT.md: what
 //      the brief does not count as a code change); everything else is reviewed: code, tests, their configuration,
 //      package.json, a gate. A file in REVIEWED_LISTS (the exceptions file, the pending allow-list) needs the review
-//      wherever it lives. A new commit needs a new review: only a review on the head counts;
+//      wherever it lives. A new commit needs a new review: only a review on the head counts, and of the reviewer's
+//      reviews on the head the latest that is not a plain comment decides (a later request for changes, or a dismissal,
+//      withdraws an approval);
 //   6. a pull request that changes a gate changes nothing else. Allowed beside a gate: the gate's own tests (test/),
 //      its wiring (package.json, package-lock.json) and .agent/, where the work item keeps its contract. The first
 //      pipeline is exempt: it lands with the scaffold it tests (a pull request whose base has no
@@ -71,6 +73,14 @@ export const isGate = (f) => names(GATES, f);
 /** Rule 5: the changed files call for the reviewer's APPROVED review on the head: anything that is not a document,
  * and a gate or a reviewed list wherever it lives. */
 export const needsReviewerApproval = (files) => files.some((f) => !names(UNREVIEWED, f) || isGate(f) || REVIEWED_LISTS.includes(f));
+/** Rule 5: whether the reviewer approves the head. `reviews` in the order GitHub lists them (oldest first); the
+ * reviewer's logins count as one reviewer. The latest of their reviews on the head that is not a plain comment decides,
+ * so a later request for changes (or a dismissal, which GitHub records as the review's state) withdraws an approval.
+ * Returns that review's state, or null when there is none. */
+export function reviewerVerdict(reviews, reviewers, head) {
+  const decisive = reviews.filter((r) => reviewers.includes(r.user?.login) && r.commit_id === head && !['COMMENTED', 'PENDING'].includes(r.state));
+  return decisive.at(-1)?.state ?? null;
+}
 /** Rule 6: what a gate change changes beside its gates and their companions. */
 export const besideGates = (files) => files.filter((f) => !isGate(f) && !names(COMPANIONS, f));
 /** Rule 2: the pull request changes the suite, as ci/e2e-plan.mjs decides it for the legacy job. */
@@ -172,8 +182,11 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
     // 5
     if (needsReviewerApproval(files)) {
       const reviews = api(`repos/${repo}/pulls/${pr}/reviews?per_page=100`);
-      const ok = reviews.some((r) => reviewers.includes(r.user.login) && r.state === 'APPROVED' && r.commit_id === head);
-      if (!ok) why.push(`the pull request changes more than documents and has no APPROVED review on ${head.slice(0, 7)} by ${reviewers.join(' or ') || '(REVIEWER_LOGINS empty)'}`);
+      const latest = reviewerVerdict(reviews, reviewers, head);
+      if (latest !== 'APPROVED') {
+        why.push(`the pull request changes more than documents and has no APPROVED review on ${head.slice(0, 7)} by ${reviewers.join(' or ') || '(REVIEWER_LOGINS empty)'}` +
+          (latest ? ` (the reviewer's latest review on it is ${latest})` : ''));
+      }
     }
     // 6
     const firstPipeline = (() => {

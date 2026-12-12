@@ -1222,6 +1222,22 @@ def test_merge_check_command_holds_every_change_but_documents_to_the_reviewers_a
     assert status == 0 and "every rule holds" in out, out
 
 
+def test_merge_check_refuses_an_approval_followed_by_changes_requested_on_the_head(merge_check):
+    approved = APPROVED_ON_HEAD
+    changes = {**approved, "state": "CHANGES_REQUESTED"}
+    refusal = f"the pull request changes more than documents and has no APPROVED review on {HEAD_SHA[:7]} by {REVIEWER}"
+    for reviews, latest in (([approved, changes], "CHANGES_REQUESTED"), ([approved, {**approved, "state": "DISMISSED"}], "DISMISSED"),
+                            ([approved, changes, {**approved, "state": "COMMENTED"}], "CHANGES_REQUESTED")):
+        status, out = merge_check(merge_state(["src/orders.ts"], reviews=reviews))
+        assert status == 1 and refusal in out and f"(the reviewer's latest review on it is {latest})" in out, (reviews, out)
+    # the latest review that is not a plain comment decides; a comment after an approval leaves it standing
+    for reviews in ([changes, approved], [approved, {**approved, "state": "COMMENTED"}],
+                    [approved, {**changes, "commit_id": "c" * 40}],                      # changes asked on an older commit
+                    [approved, {**changes, "user": {"login": AGENT}}]):                  # by someone who is not the reviewer
+        status, out = merge_check(merge_state(["src/orders.ts"], reviews=reviews))
+        assert status == 0, (reviews, out)
+
+
 def test_merge_check_command_holds_a_gate_change_to_the_reviewers_approval_on_the_head_and_to_nothing_else(merge_check):
     approved = APPROVED_ON_HEAD
     status, out = merge_check(merge_state(["ci/merge-check.mjs", "src/orders.ts"], reviews=()))

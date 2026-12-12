@@ -154,7 +154,7 @@ def test_both_variants_carry_the_two_modes_the_alarm_and_the_one_e2e_check(tmp_p
         assert "__" not in gate.replace("__PROCESS", "") and "__" not in trigger.replace("__PROCESS", ""), variant
         assert "node ci/merge-check.mjs --all-open --status" in gate and 'MERGE_GATE: "1"' in gate
         assert "workflows: [ci, merge-gate-trigger]" in gate and "pull_request_target" not in gate.split("\non:")[1]
-        assert "types: [labeled, unlabeled]" in trigger
+        assert "types: [labeled, unlabeled]" not in trigger                    # a label starts ci.yml, whose end starts the gate
         assert "\n  pull_request:" not in gate and "pull_request_review" not in gate.split("\non:\n")[1], variant
         assert "ref: \"${{ github.event.repository.default_branch }}\"" in gate and "statuses: write" in gate
         assert "REVIEWER_LOGINS: ${{ secrets.REVIEWER_LOGINS }}" in gate and "vars.REVIEWER_LOGINS" not in gate
@@ -295,3 +295,17 @@ def test_check_flags_a_step_with_no_proof(tmp_path):
     assert problems() and all("frontend" in l and "URL" in l for l in problems())
     # without the option the check is as before
     assert "ci-step-proofs" not in run(tmp_path, "check").stdout
+
+
+def test_gate_workflows_filter_what_starts_them():
+    wf = ROOT / "skills/ci-pipeline/templates/workflows"
+    gate, trigger = (wf / "merge-gate.yml").read_text(), (wf / "merge-gate-trigger.yml").read_text()
+    cond = job_text(gate, "merge-gate").split("if:")[1].split("\n")[0]
+    # a pipeline run that a newer one replaced, and a push to main (its red-main item starts the gate), start nothing
+    assert "github.event.workflow_run.conclusion != 'cancelled'" in cond and "github.event.workflow_run.event != 'push'" in cond
+    assert "startsWith(github.event.issue.title, 'BROKEN: main is red')" in cond
+    assert "cancel-in-progress: false" in gate and "group: merge-gate\n" in gate        # one serial group, never cancelled
+    # labels start ci.yml, whose end starts the gate: the trigger listens to reviews only, and not to plain comments
+    on = trigger.split("\non:\n")[1].split("\npermissions:")[0]
+    assert "pull_request_review:" in on and "pull_request:" not in on.replace("pull_request_review:", "")
+    assert "if: ${{ github.event.action == 'dismissed' || github.event.review.state != 'commented' }}" in job_text(trigger, "review-arrived")
