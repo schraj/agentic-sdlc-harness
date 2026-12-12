@@ -316,11 +316,12 @@ __SETUP_BUN__      - name: Build the app into out/backend and out/frontend
           GH_TOKEN: ${{ github.token }}
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
 
-  # Two tiers on, runs on main: when the whole suite fails, open or update the one item "BROKEN: main is red at <sha>";
-  # when it passes, close the open one with a comment naming this run.
+  # Two tiers on, runs on main: when any job it waits for fails (the unit jobs, the plan, a shard of the whole suite) outside
+  # an `infra:` step, open or update the one item "BROKEN: main is red at <sha>" naming the failed jobs; when they all
+  # pass, close the open one with a comment naming this run.
   main-red:
-    needs: [e2e-plan, e2e-full]
-    if: ${{ !cancelled() && needs.e2e-plan.outputs.main-red == 'true' && (needs.e2e-full.result == 'failure' || needs.e2e-full.result == 'success') }}
+    needs: [e2e-plan, backend, frontend, e2e-full]
+    if: ${{ !cancelled() && needs.e2e-plan.outputs.main-red == 'true' && (contains(needs.*.result, 'failure') || (needs.e2e-plan.result == 'success' && needs.backend.result == 'success' && needs.frontend.result == 'success' && needs.e2e-full.result == 'success')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -337,7 +338,7 @@ __SETUP_BUN__      - name: Build the app into out/backend and out/frontend
       - run: node ci/red-main-issue.mjs alarm --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --suite "$SUITE" --junit reports/e2e-full/*.xml
         env:
           GH_TOKEN: ${{ github.token }}
-          SUITE: ${{ needs.e2e-full.result }}
+          SUITE: ${{ contains(needs.*.result, 'failure') && 'failure' || 'success' }}
 
   # The same suite against the legacy system; every difference from the new one must be approved. The legacy run is
   # the expensive part: it runs on a schedule, by hand, with the label `parity` or `parity-full`, and on a pull request

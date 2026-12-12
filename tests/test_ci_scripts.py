@@ -218,18 +218,25 @@ def job(name, conclusion, failed_step=None):
     return {"name": name, "conclusion": conclusion, "steps": steps}
 
 
-def test_suite_outcome_counts_shards_only_and_an_infrastructure_failure_says_nothing():
-    f = imp("run-history.mjs", "suiteOutcome") + "const o = (jobs) => suiteOutcome(jobs);\n"
+def test_run_outcome_any_failed_job_is_red_and_an_infrastructure_failure_says_nothing():
+    f = imp("run-history.mjs", "runOutcome") + "const o = (jobs) => runOutcome(jobs);\n"
     cases = {
-        "green": [job("e2e-full (1)", "success"), job("e2e-full (2)", "success"), job("parity-legacy (1)", "failure", "tests")],
+        "green": [job("backend", "success"), job("e2e-full (1)", "success"), job("e2e-full (2)", "success")],
         "red": [job("e2e-full (1)", "success"), job("e2e-full (2)", "failure", "tests")],
+        "backend": [job("backend", "failure", "tests"), job("e2e-full (1)", "success"), job("e2e-full (2)", "success")],
+        "legacy": [job("e2e-full (1)", "success"), job("e2e-full (2)", "success"), job("parity-legacy (1)", "failure", "tests")],
+        "plan": [job("e2e-plan", "failure", "tests")],
+        "timed out": [job("frontend", "timed_out"), job("e2e-full (1)", "success")],
         "infra": [job("e2e-full (1)", "success"), job("e2e-full (2)", "failure", "infra")],
+        "infra elsewhere": [job("backend", "failure", "infra"), job("e2e-full (1)", "success")],
         "both": [job("e2e-full (1)", "failure", "infra"), job("e2e-full (2)", "failure", "tests")],
         "cancelled": [job("e2e-full (1)", "success"), job("e2e-full (2)", "cancelled")],
+        "alarm itself": [job("e2e-full (1)", "success"), job("main-red", "failure", "tests")],
         "none": [job("backend", "success")],
     }
     got = js(f + f"const c = {json.dumps(cases)}; console.log(JSON.stringify(Object.fromEntries(Object.entries(c).map(([k, v]) => [k, o(v)]))));")
-    assert got == {"green": "green", "red": "red", "infra": None, "both": "red", "cancelled": None, "none": None}
+    assert got == {"green": "green", "red": "red", "backend": "red", "legacy": "red", "plan": "red", "timed out": "red",
+                   "infra": None, "infra elsewhere": None, "both": "red", "cancelled": None, "alarm itself": "green", "none": None}
 
 
 def test_last_green_red_spells_failed_tests_culprit_command_author_and_times():
@@ -364,7 +371,7 @@ def test_alarm_with_no_green_run_and_an_account_that_cannot_be_assigned(gh, tmp_
     assert len(creates) == 2 and "--assignee" not in creates[1]
     body = creates[1][creates[1].index("--body") + 1]
     assert "Not assigned: @builder-b could not be assigned." in body
-    assert "No green whole-suite run of main" in body and "a shard failed outside its tests" in body
+    assert "No green whole-suite run of main" in body and "a job failed outside its tests" in body
     assert f"ci/find-culprit.sh <LAST_GREEN_SHA> {c2} -- <failing spec files>" in body
 
 
@@ -388,6 +395,18 @@ def test_a_pass_closes_the_item_naming_the_run_but_only_from_a_commit_that_conta
     assert "https://github.example/o/r/actions/runs/10" in close[close.index("--comment") + 1]
     r, calls = gh(repo, {**state, "issues": [item(5, c2)]}, "alarm", "--sha", c1, "--run-id", "10", "--suite", "success")
     assert not any(c[:2] == ["issue", "close"] for c in calls) and "stays open" in r.stdout
+
+
+def test_alarm_opens_the_item_for_a_failed_job_outside_the_suite_and_names_the_job(gh, tmp_path):
+    repo, green, c1, c2, junit, state = history(tmp_path)
+    state["jobs"]["9"] = [job("backend", "failure", "tests"), job("e2e-full (1)", "success"), job("e2e-full (2)", "success"),
+                          {"name": "main-red", "conclusion": None, "steps": []}]
+    r, calls = gh(repo, state, "alarm", "--sha", c2, "--run-id", "9", "--suite", "failure")
+    assert r.returncode == 0, r.stderr
+    create = next(c for c in calls if c[:2] == ["issue", "create"])
+    body = create[create.index("--body") + 1]
+    assert f"<!-- red-main-sha: {c2} -->" in body and "## Failed jobs (1)" in body and "- backend" in body
+    assert "No failed test in the reports" in body and "main-red" not in body
 
 
 def test_an_infrastructure_failure_opens_nothing(gh, tmp_path):

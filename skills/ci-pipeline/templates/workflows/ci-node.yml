@@ -326,11 +326,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
 
-  # Two tiers on, runs on main: when the whole suite fails, open or update the one item "BROKEN: main is red at <sha>";
-  # when it passes, close the open one with a comment naming this run.
+  # Two tiers on, runs on main: when any job it waits for fails (the unit jobs, the plan, a shard of the whole suite) outside
+  # an `infra:` step, open or update the one item "BROKEN: main is red at <sha>" naming the failed jobs; when they all
+  # pass, close the open one with a comment naming this run.
   main-red:
-    needs: [e2e-plan, e2e-full]
-    if: ${{ !cancelled() && needs.e2e-plan.outputs.main-red == 'true' && (needs.e2e-full.result == 'failure' || needs.e2e-full.result == 'success') }}
+    needs: [e2e-plan, backend, frontend, e2e-full]
+    if: ${{ !cancelled() && needs.e2e-plan.outputs.main-red == 'true' && (contains(needs.*.result, 'failure') || (needs.e2e-plan.result == 'success' && needs.backend.result == 'success' && needs.frontend.result == 'success' && needs.e2e-full.result == 'success')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -347,7 +348,7 @@ jobs:
       - run: node ci/red-main-issue.mjs alarm --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --suite "$SUITE" --junit reports/e2e-full/*.xml
         env:
           GH_TOKEN: ${{ github.token }}
-          SUITE: ${{ needs.e2e-full.result }}
+          SUITE: ${{ contains(needs.*.result, 'failure') && 'failure' || 'success' }}
 
   # Same suite against the legacy system and the new one; every difference must be approved. The legacy app needs
   # Windows (composite action) and is the expensive part: it runs on a schedule, by hand, with the label `parity` or

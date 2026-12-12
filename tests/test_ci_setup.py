@@ -241,3 +241,12 @@ def test_both_templates_check_every_report():
         # the plan job reads every test file for a test switched off, so it checks out the whole tree
         plan = job_text(wf, "e2e-plan") if "\n  e2e-plan:\n" in wf else job_text(wf, "checks")
         assert "node ci/test-switch-check.mjs" in plan and "sparse-checkout" not in plan, name
+
+
+def test_both_templates_raise_the_alarm_on_any_failed_job_on_main():
+    for name in ("ci.yml", "ci-node.yml"):
+        alarm = job_text((ROOT / "skills/ci-pipeline/templates/workflows" / name).read_text(), "main-red")
+        needs = alarm.split("needs: [")[1].split("]")[0].split(", ")
+        assert {"backend", "frontend", "e2e-full"} <= set(needs) and ("e2e-plan" in needs or "checks" in needs), (name, needs)
+        assert "contains(needs.*.result, 'failure')" in alarm.split("if:")[1].split("\n")[0], name
+        assert "SUITE: ${{ contains(needs.*.result, 'failure') && 'failure' || 'success' }}" in alarm, name
