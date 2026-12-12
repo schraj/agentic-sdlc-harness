@@ -34,6 +34,8 @@ env:
   LEGACY_SHARDS: "2"        # legacy-suite shards, each on its own legacy instance
   E2E_TEST_BUDGET_S: "15"   # time budget per test and per spec file, in seconds (ci/time-budget.mjs)
   E2E_FILE_BUDGET_S: "120"
+  # LEGACY_EVERY_PR: "on"     # the whole legacy suite on every pull request and push to main too (ci/e2e-plan.mjs); set it
+                              # in merge-gate.yml as well, which then asks every code pull request for a passing legacy job
   PARITY_EPICS: ""          # comma-separated epic ids being built (empty: all)
   PARITY_NOT_BUILT: ""      # feature/story ids recorded as not built
   # A throwaway, test-only database credential for the service containers below: repo secret CI_DB_PASSWORD.

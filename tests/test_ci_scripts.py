@@ -98,6 +98,38 @@ def test_legacy_runs_on_schedule_label_or_suite_change_and_only_the_changed_spec
     assert plan(shards="4", **PR)["shards"] == [1, 2, 3, 4]
 
 
+def test_legacy_every_pr_runs_the_whole_legacy_suite_on_every_pull_request_and_push_to_main():
+    code = {"files": ["src/x.ts"], "changed": ["src/x.ts"]}
+    for ctx in (PR, MAIN, {"event": "schedule", "ref": "refs/heads/main"}, {"event": "workflow_dispatch", "ref": "refs/heads/main"}):
+        p = plan(legacyEveryPr="on", legacyShards=3, **code, **ctx)
+        assert (p["legacy"], p["legacySpecs"], p["legacyShards"]) == ("all", [], [1, 2, 3]), ctx
+    assert plan(legacyEveryPr="on", files=["docs/a.md"], **PR)["legacy"] == "none"            # documents only: nothing runs
+    p = plan(legacyEveryPr="on", changed=["e2e/specs/b.spec.ts"], files=["e2e/specs/b.spec.ts"], **PR)
+    assert p["legacy"] == "all"                                                             # the whole suite, not the changed specs
+    for setting in (None, "", "off", "true", "ON", "onn"):                                  # exactly `on`, as merge-check.mjs reads it
+        assert plan(legacyEveryPr=setting, **code, **PR)["legacy"] == "none", setting
+        assert plan(legacyEveryPr=setting, **MAIN)["legacy"] == "none", setting
+    assert plan(legacyEveryPr=" on\n", **code, **PR)["legacy"] == "all"
+
+
+def test_a_pull_request_that_runs_the_whole_legacy_suite_runs_the_whole_new_suite_for_the_comparison():
+    # the comparison reads e2e-full's reports: with the tiers on, a pull request that runs all of legacy runs all of new
+    p = plan(tiers="on", legacyEveryPr="on", files=["src/x.ts"], **PR)
+    assert (p["smoke"], p["full"], p["legacy"], p["checkMain"]) == (False, True, "all", True)
+    p = plan(tiers="on", files=["e2e/drivers/x.ts"], changed=["e2e/drivers/x.ts"], **PR)
+    assert (p["smoke"], p["full"], p["legacy"]) == (False, True, "all")
+    p = plan(tiers="on", files=["e2e/specs/a.spec.ts"], changed=["e2e/specs/a.spec.ts"], **PR)
+    assert (p["smoke"], p["full"], p["legacy"]) == (True, False, "changed")                 # changed specs alone are not compared
+
+
+def test_plan_command_reads_legacy_every_pr_from_the_workflow(tmp_path):
+    out = tmp_path / "out"
+    r = run_plan({"EVENT": "push", "REF": "refs/heads/main", "LEGACY_EVERY_PR": "on", "LEGACY_SHARDS": "2", "GITHUB_OUTPUT": str(out)})
+    assert r.returncode == 0, r.stderr
+    assert "legacy=all\n" in out.read_text() and "legacy-shards=[1,2]\n" in out.read_text()
+    assert "every pull request and every push to main" in r.stderr
+
+
 def test_plan_code_is_true_when_a_code_file_is_removed():
     assert plan(files=["docs/a.md", "AGENTS.md"], **PR)["code"] is False
     assert plan(files=["docs/a.md", "src/gone.ts"], changed=["docs/a.md"], **PR)["code"] is True   # removed: not in `changed`

@@ -33,7 +33,7 @@ concurrency:
 
 env:
   E2E_DIR: __E2E_DIR__
-  # LEGACY_EVERY_PR: "on"     # a pipeline that runs the whole legacy suite on every pull request
+  # LEGACY_EVERY_PR: "on"     # a pipeline that runs the whole legacy suite on every pull request; set it in ci.yml as well
 
 jobs:
   # Skipped, so it costs nothing: an issue that is not the red-main item; a pipeline run that was cancelled (a newer run

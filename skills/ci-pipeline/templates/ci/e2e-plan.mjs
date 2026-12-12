@@ -7,7 +7,8 @@
 //
 //   off (unset, or anything but `on`; the default): the whole suite, sharded (`e2e-full`), on every event.
 //   on: a pull request runs `e2e-smoke` (the smoke set, the tests its contract cites, the spec files it changes), or
-//       `e2e-full` instead with the label `e2e-full`, `parity` or `parity-full`; every other event runs `e2e-full`; on main the
+//       `e2e-full` instead with the label `e2e-full`, `parity` or `parity-full`, or when it runs the whole legacy suite
+//       (the comparison reads the whole new suite's reports); every other event runs `e2e-full`; on main the
 //       alarm (`main-red`) opens or closes the red-main item, and every pull request checks that main is not red.
 //
 //   node ci/e2e-plan.mjs           the plan: key=value lines to $GITHUB_OUTPUT (stdout when unset)
@@ -15,7 +16,10 @@
 //
 // Plan inputs (env): E2E_TIERS, EVENT, REF, LABELS (JSON list of the pull request's labels), FILES (every path the pull
 // request touches, one per line: removed files and a renamed file's old name too), CHANGED (the paths it changes that
-// still exist, for the spec selection), E2E_DIR, E2E_SHARDS, LEGACY_SHARDS.
+// still exist, for the spec selection), E2E_DIR, E2E_SHARDS, LEGACY_SHARDS, LEGACY_EVERY_PR (exactly `on`, set in the
+// workflow's env as in merge-gate.yml: the whole legacy suite on every pull request and every push to main, as well as
+// on the schedule, for a project whose legacy system starts in seconds; ci/merge-check.mjs then asks every pull request
+// that changes more than documents for a passing legacy job).
 // Gate inputs (env): PLAN_RESULT, PLAN_SMOKE, PLAN_FULL, SMOKE_RESULT, FULL_RESULT (the `needs` results).
 import { appendFileSync } from 'node:fs';
 import path from 'node:path';
@@ -40,10 +44,12 @@ export function e2eRoot(e2eDir) {
 /**
  * When the legacy suite runs: 'all' on a schedule, by hand, or with the label `parity`/`parity-full`; on a pull
  * request that changes the suite, 'changed' when only spec files changed (those files), 'all' when anything else under
- * e2e/ or the Playwright config changed; otherwise 'none' (a push to main waits for the schedule).
+ * e2e/ or the Playwright config changed; otherwise 'none' (a push to main waits for the schedule). With `everyEvent`
+ * (LEGACY_EVERY_PR), 'all' on every pull request and every push to main too.
  */
-export function legacyPlan({ event, labels = [], changed = [], root = '' }) {
+export function legacyPlan({ event, labels = [], changed = [], root = '', everyEvent = false }) {
   if (event === 'schedule' || event === 'workflow_dispatch') return { legacy: 'all', specs: [] };
+  if (everyEvent && (event === 'pull_request' || event === 'push')) return { legacy: 'all', specs: [] };
   if (event !== 'pull_request') return { legacy: 'none', specs: [] };
   if (labels.some((l) => LEGACY_LABELS.includes(l))) return { legacy: 'all', specs: [] };
   const suite = changed.filter((f) => f.startsWith(`${root}e2e/`) || f === `${root}playwright.config.ts`);
@@ -55,13 +61,16 @@ export function legacyPlan({ event, labels = [], changed = [], root = '' }) {
 
 /** The plan. `tiers`: the variable's value; `labels`: the pull request's label names; `files`: every path a pull request
  * touches (an empty list is never taken for documents only). */
-export function e2ePlan({ tiers, event, ref, labels = [], files = [], changed = [], e2eDir = '.', shards = 2, legacyShards = 2 }) {
+export function e2ePlan({ tiers, event, ref, labels = [], files = [], changed = [], e2eDir = '.', shards = 2, legacyShards = 2,
+  legacyEveryPr }) {
   const on = (tiers ?? '').trim() === 'on';
   const pr = event === 'pull_request';
   const code = !pr || !files.length || files.some((f) => !isDocument(f));
-  const fullLabel = labels.some((l) => FULL_LABELS.includes(l));
+  const everyEvent = (legacyEveryPr ?? '').trim() === 'on';
+  const lp = code ? legacyPlan({ event, labels, changed, root: e2eRoot(e2eDir), everyEvent }) : { legacy: 'none', specs: [] };
+  // The comparison reads the whole new suite's reports, so a run that compares (the whole legacy suite) runs it too.
+  const fullLabel = labels.some((l) => FULL_LABELS.includes(l)) || lp.legacy === 'all';
   const full = code && (!on || !pr || fullLabel);
-  const lp = code ? legacyPlan({ event, labels, changed, root: e2eRoot(e2eDir) }) : { legacy: 'none', specs: [] };
   const nShards = count(shards, 2), nLegacy = count(legacyShards, 2);
   if (Number.isNaN(nShards) || Number.isNaN(nLegacy)) throw new Error('E2E_SHARDS and LEGACY_SHARDS must be whole numbers from 1 to 32');
   return {
@@ -75,16 +84,17 @@ export function e2ePlan({ tiers, event, ref, labels = [], files = [], changed = 
     legacy: lp.legacy,
     legacySpecs: lp.specs,
     legacyShards: lp.legacy === 'all' ? range(nLegacy) : [1],
+    legacyEveryPr: everyEvent,
   };
 }
 
 /** One line for the run's summary page. */
 export function describe(p) {
   if (!p.code) return 'Documents only: the checks job alone; no unit, E2E or legacy job runs.';
-  const legacy = { all: '; the legacy suite runs', changed: `; the legacy suite runs the ${p.legacySpecs.length} changed spec file(s)`, none: '' }[p.legacy];
+  const legacy = { all: `; the legacy suite runs${p.legacyEveryPr ? ' (LEGACY_EVERY_PR: on every pull request and every push to main)' : ''}`, changed: `; the legacy suite runs the ${p.legacySpecs.length} changed spec file(s)`, none: '' }[p.legacy];
   if (!p.tiers) return `E2E: the whole suite in ${p.shards.length} shard(s) (two tiers off, the default)${legacy}.`;
   if (p.smoke) return `E2E: two tiers on; the smoke set and this pull request's tests; main must not be red${legacy}.`;
-  if (p.checkMain) return `E2E: two tiers on; the whole suite (label) in ${p.shards.length} shard(s); main must not be red${legacy}.`;
+  if (p.checkMain) return `E2E: two tiers on; the whole suite (a label, or the comparison) in ${p.shards.length} shard(s); main must not be red${legacy}.`;
   return `E2E: two tiers on; the whole suite in ${p.shards.length} shard(s)${p.mainRed ? '; the red-main item is opened or closed from it' : ''}${legacy}.`;
 }
 
@@ -113,7 +123,7 @@ function main(argv, env) {
   const p = e2ePlan({ tiers: env.E2E_TIERS, event: env.EVENT, ref: env.REF, labels: parseLabels(env.LABELS),
     files: (env.FILES ?? '').split('\n').map((l) => l.trim()).filter(Boolean),
     changed: (env.CHANGED ?? '').split('\n').map((l) => l.trim()).filter(Boolean),
-    e2eDir: env.E2E_DIR, shards: env.E2E_SHARDS, legacyShards: env.LEGACY_SHARDS });
+    e2eDir: env.E2E_DIR, shards: env.E2E_SHARDS, legacyShards: env.LEGACY_SHARDS, legacyEveryPr: env.LEGACY_EVERY_PR });
   const out = [
     `tiers=${p.tiers ? 'on' : 'off'}`, `code=${p.code}`, `smoke=${p.smoke}`, `full=${p.full}`, `main-red=${p.mainRed}`, `check-main=${p.checkMain}`,
     `shards=${JSON.stringify(p.shards)}`, `legacy=${p.legacy}`, `legacy-specs=${p.legacySpecs.join(' ')}`,

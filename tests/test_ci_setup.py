@@ -325,3 +325,18 @@ def test_document_pull_requests_run_the_checks_job_alone():
             assert "needs.checks.outputs.code == 'true'" in head.split("if:")[1].split("\n")[0], (name, job)
         # the spec selection still reads only the paths that exist
         assert """select(.status != "removed") | .filename""" in checks, name
+
+
+def test_the_pipeline_and_the_merge_gate_agree_on_legacy_every_pr(tmp_path):
+    line = '  # LEGACY_EVERY_PR: "on"'
+    for name in ("ci.yml", "ci-node.yml", "merge-gate.yml"):
+        assert line in (ROOT / "skills/ci-pipeline/templates/workflows" / name).read_text(), name
+    make_app(tmp_path)
+    run(tmp_path, "install", *ARGS)
+    wf, gate = tmp_path / ".github/workflows/ci.yml", tmp_path / ".github/workflows/merge-gate.yml"
+    assert "LEGACY_EVERY_PR" not in run(tmp_path, "check").stdout
+    wf.write_text(wf.read_text().replace(line, line.replace("# ", "")))          # the pipeline runs legacy on every event...
+    out = run(tmp_path, "check").stdout
+    assert "error: LEGACY_EVERY_PR is on in ci.yml and off in merge-gate.yml" in out, out
+    gate.write_text(gate.read_text().replace(line, line.replace("# ", "")))      # ...and the rule asks for it on every pull request
+    assert "LEGACY_EVERY_PR" not in run(tmp_path, "check").stdout

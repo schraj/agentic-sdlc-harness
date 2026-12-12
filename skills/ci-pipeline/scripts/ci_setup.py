@@ -15,7 +15,7 @@ and pending allowances, the merge check; kept if they exist, unless --force), an
 and parity tools into .agentic/ with the process version, so CI needs no access to the plugin repository and every
 run is pinned to one process version. Re-run install to refresh .agentic/ after upgrading the plugin.
 
-check fails when placeholders or hook stubs remain, a path or a ci/ script the workflow names doesn't exist, test
+check fails when placeholders or hook stubs remain, ci.yml and merge-gate.yml disagree on LEGACY_EVERY_PR, a path or a ci/ script the workflow names doesn't exist, test
 projects lack the JUnit logger, the frontend has no test:ci script (or leaves $JUNIT_OUTPUT unquoted), or actionlint (when installed) reports problems.
 With --step-proofs FILE it also fails while a `run:` step of ci.yml has no row in FILE showing that the step can fail:
 a Markdown table row `| job | step | the break made | URL of the red run |`, the step named by its `name:` or, without
@@ -205,6 +205,12 @@ def step_proof_problems(workflow: str, proofs: Path, shown: str) -> list[str]:
     return errs
 
 
+def legacy_every_pr(text: str) -> bool:
+    """Whether a workflow's env sets LEGACY_EVERY_PR to `on` (a commented-out line does not)."""
+    m = re.search(r"""^  LEGACY_EVERY_PR:\s*["']?([^"'\s#]*)""", text, re.M)
+    return bool(m) and m.group(1) == "on"
+
+
 def cmd_check(a) -> int:
     repo = Path(a.repo)
     errs, notes = [], []
@@ -264,6 +270,11 @@ def cmd_check(a) -> int:
         # an unquoted $JUNIT_OUTPUT splits on spaces in the path, and the runner misreads the rest as arguments
         if re.search(r"""(?<!["'])\$\{?JUNIT_OUTPUT""", scripts.get("test:ci", "")):
             errs.append(f'{pkg}: quote $JUNIT_OUTPUT in test:ci ("$JUNIT_OUTPUT"); paths may contain spaces')
+    gate = wf.parent / "merge-gate.yml"
+    if wf.is_file() and gate.is_file() and legacy_every_pr(wf.read_text()) != legacy_every_pr(gate.read_text()):
+        on, off = ("ci.yml", "merge-gate.yml") if legacy_every_pr(wf.read_text()) else ("merge-gate.yml", "ci.yml")
+        errs.append(f"LEGACY_EVERY_PR is on in {on} and off in {off}: set it in both or in neither (the pipeline runs the "
+                    "whole legacy suite on every event; the merge rule asks every code pull request for it)")
     if getattr(a, "step_proofs", None) and wf.is_file():
         errs += step_proof_problems(wf.read_text(), repo / a.step_proofs, a.step_proofs)
     if not (repo / ".agentic" / "VERSION").is_file():
