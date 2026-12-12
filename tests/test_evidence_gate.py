@@ -452,3 +452,15 @@ def test_a_report_names_the_cited_file_or_its_module():
         (c("src/other.py", "tests.test_orders"), "tests/test_orders.py", False),
     ):
         assert eg.path_matches(case, path) == want, (case, path)
+
+
+def test_a_report_file_matches_a_cited_path_only_on_a_folder_boundary():
+    """`mylogin.spec.ts` is not `login.spec.ts`, and `xspecs/login.spec.ts` is not `specs/login.spec.ts`."""
+    cited = "e2e/specs/login.spec.ts"
+    case = lambda f: {"file": f, "classname": "", "name": "signs in", "status": "passed"}
+    assert eg.path_matches(case("e2e/specs/login.spec.ts"), cited)
+    assert eg.path_matches(case("specs/login.spec.ts"), cited)            # the report gives a shorter path
+    assert eg.path_matches(case("/work/app/e2e/specs/login.spec.ts"), cited)   # or a longer one
+    assert not eg.path_matches(case("e2e/specs/mylogin.spec.ts"), cited)
+    assert not eg.path_matches(case("mylogin.spec.ts"), "login.spec.ts")
+    assert not eg.path_matches(case("xspecs/login.spec.ts"), "specs/login.spec.ts")

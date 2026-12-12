@@ -270,7 +270,8 @@ def path_matches(case: dict, path: str) -> bool:
         a = attr.replace("\\", "/")
         if "/" in a or Path(a).suffix in SOURCE_SUFFIXES:
             named = True
-            if a and (path.endswith(a) or a.endswith(path)):
+            # on a folder boundary only: `mylogin.spec.ts` is not `login.spec.ts`
+            if a and (path == a or path.endswith("/" + a) or a.endswith("/" + path)):
                 return True
     if named:
         return False
