@@ -14,12 +14,14 @@ count of the end-to-end tests that name each story. It is how the operator reads
 each gate: search, filter to stories with a question, a legacy bug, no test, or lower confidence.
 
 ```
-python3 req-view.py <app-checkout> <out.html> [--repo OWNER/RUN-app]
+python3 req-view.py <app-checkout> <out.html> [--repo OWNER/RUN-app] [--commit SHA]
 ```
 
 - `<app-checkout>` must hold `requirements/requirements.json` (written by the `reconcile` skill) and
   Playwright specs under `e2e/specs/` whose test titles carry story ids in square brackets.
 - `--repo` adds a link from each item to its GitHub issue; it needs `gh` signed in with read access.
+- The page's last line names the commit of the checkout it was built from (`-dirty` when the checkout
+  has changes), so a reader can tell which requirements it shows. `--commit` gives the line instead.
 
 The brief has the agent regenerate the page before each gate and at the end (stage 3.4). The page
 carries whatever the requirements carry. For a legacy application that usually includes names and
@@ -33,7 +35,12 @@ never from what a contract declares.
 
 ```
 python3 trace.py [--repo .] [--design docs/system-design.md] [--junit GLOB ...] [-o docs/trace.md]
+python3 trace.py --check-form [--repo .] [--design docs/system-design.md]
 ```
+
+`--check-form` writes nothing. It exits 1 when the design has no `- **A<n>:**` statement, or when a
+line has that shape with another prefix (`- **S12:**`), naming the line: the trace leaves such a
+statement out without a word. The builder runs it before the design gate.
 
 It only shows that a test names a statement. Whether that test would fail if the statement were
 broken is what the brief's bite check (stage 9.3) is for.

@@ -5,6 +5,16 @@ kind of observation that drove a change: a post-run check, a post-run review, an
 against what the agent did, the agent's own feedback, or the operator's experience at a gate.
 Versions 1 to 3 are not published; `brief.md` is version 5.
 
+## After the next run of version 5 (11 December 2026), not yet used in a run
+
+| Change | Evidence |
+|---|---|
+| A stage that is a work item gets an item row in the time records and no stage row | The builder's feedback: nothing said which file such a stage goes in |
+| A merge commit carries the attribution line the other commits carry; a hook in the clone covers local merges only, so a merge on GitHub carries it in its message | The builder's feedback: its merges made on GitHub lacked the line |
+| `gh` is the App's wrapper, first on `PATH`, also for a command run under `uv`; setup checks both | The builder's feedback: a command run under `uv` found the plain `gh`, which has no login |
+| Before the design gate the builder runs `trace.py --check-form`, which fails on a numbered statement in another form | The design numbered its statements with another prefix and the trace left them out without a word. The builder asked for the tools to accept that prefix; the operator's decision was to check the form at the design gate instead |
+| The project profile says that a legacy environment run in Docker publishes its ports on 127.0.0.1 only | The legacy mail catcher was published on every interface of the machine |
+
 ## After the first run of version 5 (9 December 2026), not yet used in a run
 
 | Change | Evidence |

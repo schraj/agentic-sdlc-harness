@@ -7,7 +7,10 @@ Statements: `- **A<n>:** …` lines in docs/system-design.md. Tests: test titles
 with a string) in test files whose title carries `[A<n>]`. The link comes from the tests themselves,
 never from what a contract declares. Optional --junit reports add whether each test passed in that run.
 
-usage: trace.py [--repo .] [--design docs/system-design.md] [--junit GLOB ...] [-o docs/trace.md]
+usage: trace.py [--repo .] [--design docs/system-design.md] [--junit GLOB ...] [-o docs/trace.md] [--check-form]
+
+--check-form writes nothing: it exits 1 when the design has no `- **A<n>:**` statement, or when a line has that
+shape with another prefix (`- **S12:**`), which the trace would silently leave out.
 """
 import argparse, glob, re, sys
 from pathlib import Path
@@ -16,16 +19,36 @@ import xml.etree.ElementTree as ET
 TEST_GLOBS = ["apps/**/*.test.ts", "apps/**/*.test.tsx", "packages/**/*.test.ts", "e2e/**/*.spec.ts", "e2e/**/*.test.ts", "tools/*.test.ts"]
 TITLE = re.compile(r"""\b(?:it|test|describe)(?:\.\w+)?\(\s*(['"`])(.+?)\1""")
 
+def check_form(design, name):
+    """1 when no statement has the form `- **A<n>:**`, or a line has that shape with another prefix."""
+    good, bad = 0, []
+    for i, line in enumerate(design.splitlines(), 1):
+        if re.match(r"^- \*\*(A\d+′?):\*\*\s*\S", line):
+            good += 1
+        elif re.match(r"^\s*[-*] \*\*[A-Za-z]+[-.]?\d[\w.′-]*:\*\*", line):
+            bad.append(f"{name}:{i}: {line.strip()[:100]}")
+    for b in bad:
+        print(f"not a statement of the form `- **A<n>:**`: {b}")
+    if not good:
+        print(f"{name}: no statement of the form `- **A<n>:**` found")
+    if bad or not good:
+        return 1
+    print(f"{good} statements, all of the form `- **A<n>:**`")
+    return 0
+
 def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--repo", default=".")
     ap.add_argument("--design", default="docs/system-design.md")
     ap.add_argument("--junit", nargs="*", default=[])
     ap.add_argument("-o", "--out", default="docs/trace.md")
+    ap.add_argument("--check-form", action="store_true", help="check the statements' form, write nothing")
     a = ap.parse_args(argv)
     repo = Path(a.repo)
     # statements may be primed (A2′); a statement with a "*superseded_by:*" line is listed as superseded
     design = (repo / a.design).read_text()
+    if a.check_form:
+        return check_form(design, a.design)
     stmts, superseded, cur = {}, {}, None
     for line in design.splitlines():
         m = re.match(r"^- \*\*(A\d+′?):\*\*\s*(.+)$", line)
