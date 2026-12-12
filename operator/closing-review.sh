@@ -35,6 +35,10 @@
 # What goes to the second model's provider: the new application's repository only. The clone is
 # checked for legacy source before any Codex call.
 #
+# Before the reviews start, the run's containers are stopped (build.sh stop-containers), and the
+# script refuses to start while a port that a compose file of the application publishes is in use:
+# a reviewer that starts the application must reach its own copy, not the builder's.
+#
 # Limits of this version: the reviewers run as the operator's user, so the rule that they read
 # nothing outside their folder is an instruction, not a wall.
 set -euo pipefail
@@ -86,13 +90,77 @@ run_astra() { # DIR ; a run that leaves no review marks it unavailable, with the
   echo "$(now)  $(basename "$d") unavailable: $why"
 }
 
+busy_ports() { # CLONE ; exits 1, naming them, if a port the application's compose files publish is in use
+  python3 -I - "$1" <<'PY'
+import os, re, socket, sys
+root = sys.argv[1]
+NAMES = re.compile(r"^(docker-)?compose(\.[\w.-]+)?\.ya?ml$")
+def host_ports(spec):
+    """The host ports of one `ports:` entry: "8080:80", "127.0.0.1:5432:5432", "${P:-3000}:3000", "8000-8001:80"."""
+    spec = re.sub(r"\$\{[^}:]*:?-([^}]*)\}", r"\1", spec.strip().strip("'\""))
+    spec = spec.split("/")[0]
+    parts = spec.rsplit(":", 2) if spec.count(":") <= 2 else [spec]
+    if len(parts) < 2: return []                       # a container port only: Docker picks the host port
+    m = re.fullmatch(r"(\d+)(?:-(\d+))?", parts[-2])
+    if not m: return []
+    lo = int(m.group(1)); hi = int(m.group(2) or lo)
+    return list(range(lo, hi + 1))
+ports = set()
+for d, dirs, files in os.walk(root):
+    dirs[:] = [x for x in dirs if x not in (".git", "node_modules")]
+    for f in files:
+        if not NAMES.match(f): continue
+        block = None
+        for line in open(os.path.join(d, f), errors="replace"):
+            text = line.split(" #")[0].rstrip()
+            if not text.strip(): continue
+            indent = len(text) - len(text.lstrip())
+            m = re.match(r"\s*ports:\s*(.*)$", text)
+            if m:
+                block = indent
+                if m.group(1).startswith("["):          # ports: ["8080:80", ...]
+                    for item in m.group(1).strip("[]").split(","): ports.update(host_ports(item))
+                    block = None
+                continue
+            if block is None: continue
+            if indent < block or (indent == block and not text.lstrip().startswith("-")): block = None; continue
+            m = re.match(r"\s*(?:-\s*)?published:\s*(.+)$", text)    # the long form: - target: 80 / published: 8080
+            if m: ports.update(host_ports(m.group(1).strip().strip("'\"") + ":0")); continue
+            m = re.match(r"\s*-\s*(.+)$", text)
+            if m and not re.match(r"[\w-]+:\s", m.group(1)): ports.update(host_ports(m.group(1)))
+def listening(port):
+    for host in ("127.0.0.1", "::1"):
+        try:
+            with socket.create_connection((host, port), timeout=1): return True
+        except OSError: pass
+    return False
+busy = sorted(p for p in ports if listening(p))
+print("   ports the application publishes: " + (" ".join(map(str, sorted(ports))) or "none found"))
+if busy:
+    print("   already in use: " + " ".join(map(str, busy)))
+    sys.exit(1)
+PY
+}
+
 do_reviews() {
   [ ! -e "$OUT/started.txt" ] || { echo "closing-review: $OUT exists; reviews were already run (use --file, or move the folder away)" >&2; exit 1; }
   local -a reviews=(review-claude adversarial-claude)
   [ "$SECOND_REVIEWER" != yes ] || reviews+=(review-astra adversarial-astra)
-  if [ -n "$DRY" ]; then echo "would clone $APP under $OUT once for each of: ${reviews[*]} (Claude: $REVIEW_MODEL$([ "$SECOND_REVIEWER" != yes ] || echo "; Astra: $ASTRA_MODEL"))"; return 0; fi
-  mkdir -p "$OUT"; now > "$OUT/started.txt"
+  if [ -n "$DRY" ]; then
+    echo "would stop the run's containers, and refuse to start if a port the application publishes is in use"
+    echo "would clone $APP under $OUT once for each of: ${reviews[*]} (Claude: $REVIEW_MODEL$([ "$SECOND_REVIEWER" != yes ] || echo "; Astra: $ASTRA_MODEL"))"; return 0
+  fi
+  mkdir -p "$OUT"; /bin/rm -rf "$OUT/src"
   ghu repo clone "$APP" "$OUT/src" -- -q
+  # The reviewers start the application on this machine. The builder's containers left running hold its ports, and a
+  # reviewer then reached the builder's copy instead of its own: stop them, and start nothing while a port is taken.
+  "$HERE/build.sh" stop-containers "$RUN" || echo "   WARNING: the run's containers were not stopped"
+  if ! busy_ports "$OUT/src"; then
+    /bin/rm -rf "$OUT/src"
+    echo "closing-review: a port the application publishes is in use (above). Stop what holds it (docker ps; lsof -nP -iTCP -sTCP:LISTEN), then run this again" >&2
+    exit 1
+  fi
+  now > "$OUT/started.txt"
   git -C "$OUT/src" rev-parse HEAD > "$OUT/commit.txt"
   # nothing of the legacy application may go to the second model's provider
   # LEGACY_FILE_PATTERNS (config.env): file name patterns that only the legacy source would have

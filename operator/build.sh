@@ -20,6 +20,7 @@
 #   ./build.sh protect RUN         require the status merge-gate on main, once the build has merged its pipeline
 #                                  (also done by itself at each resume)
 #   ./build.sh snapshot RUN [LABEL]  save both repositories as they are now (also taken by itself at every gate)
+#   ./build.sh stop-containers RUN  stop what the arm user's Docker started since the launch (closing-review.sh does it first)
 #   FROM=RUN1 AT=LABEL ./build.sh setup RUN2   a replay: RUN2 starts from RUN1's snapshot LABEL (see README.md)
 #   ./build.sh close  RUN          exports, archive, clear the arm user, legacy check, stop the VM (LEGACY_ENV=server)
 #   ./build.sh auth   -            store a Claude subscription token for the arm user (from `claude setup-token`)
@@ -35,6 +36,12 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 # shellcheck source=/dev/null
 source "$HERE/config.env"
 DRY="${DRY:-}"
+# Work from /, so that no sudo -u ARM_USER starts in a folder that user cannot enter (the shell then warns, and
+# a relative path means something else). Every path below comes from HERE or config.env, so those must be absolute.
+for v in LAUNCH_EXTRA REVIEWER_APP_CONFIG REVIEW_DIR APP_TOKEN_TOOL ARM_APP_TOKEN_TOOL; do
+  case "${!v:-}" in ''|/*) ;; *) echo "build: config.env: $v must be an absolute path, not '${!v}'" >&2; exit 1;; esac
+done
+cd /
 
 die()    { echo "build: $*" >&2; exit 1; }
 # This script moves, archives and deletes under ARM_HOME and the workspace root with sudo, and runs
@@ -75,7 +82,7 @@ ghu()    { env -u GH_TOKEN gh "$@"; }   # always the operator's own login, never
 cmd="${1:-}"; RUN="${2:-}"
 [ "$cmd" = auth ] && RUN="${RUN:-auth}"
 [ "$RUN" = "-" ] && RUN=auth
-[ -n "$cmd" ] && [ -n "$RUN" ] || { sed -n '6,27p' "$0"; exit 2; }
+[ -n "$cmd" ] && [ -n "$RUN" ] || { sed -n '6,28p' "$HERE/$(basename "$0")"; exit 2; }
 case "$RUN" in -*|*/*|.*|*[!a-z0-9-]*) die "bad run name: $RUN (lowercase letters, digits, hyphens)";; esac
 shift 2
 OPS="$HERE/$RUN"; LOGS="$OPS/logs"; IV="$OPS/interventions.tsv"
@@ -139,6 +146,7 @@ PY
 install_launcher() { # the launcher with its settings filled in from config.env, root-owned in the arm user's home
   local tmp; tmp=$(mktemp)
   sed -e "s|@BUILD_MODEL@|$BUILD_MODEL|" -e "s|@AGENTIC_WORKSPACES@|$AW|" -e "s|@ARM_TOKEN_FILE@|$ARM_TOKEN_FILE|" \
+    -e "s|@ARM_GH_SHIM_DIR@|$(dirname "$ARM_GH_SHIM")|" \
     ${LAUNCH_EXTRA:+-e "/^# @LAUNCH_EXTRA@\$/r $LAUNCH_EXTRA"} "$HERE/launch-build.sh" > "$tmp"
   sudo install -o root -g wheel -m 755 "$tmp" "$LAUNCH"; rm -f "$tmp"
 }
@@ -264,13 +272,24 @@ protect_main() { # require the status `merge-gate` on main, once the workflow th
   ghu api "repos/$app/contents/.github/workflows/merge-gate.yml?ref=main" >/dev/null 2>&1 || { echo "   main is not protected yet: merge-gate.yml is not on main"; return 0; }
   have=$(ghu api "repos/$app/branches/main/protection/required_status_checks" --jq '.contexts | join(",")' 2>/dev/null) || have=""
   case ",$have," in *,merge-gate,*) echo "   main already requires the status merge-gate"; return 0;; esac
-  if [ -n "$DRY" ]; then echo "   would protect main in $app: required status merge-gate"; return 0; fi
+  if [ -n "$DRY" ]; then echo "   would protect main in $app: required status merge-gate"; answer_protection_requests; return 0; fi
   # enforce_admins false: the owner can still merge by hand. No required reviews: the reviewer's approval is part of
   # the merge rule, where it applies. strict false: the rule judges the head commit, not whether it is up to date.
   printf '%s' '{"required_status_checks":{"strict":false,"contexts":["merge-gate"]},"enforce_admins":false,"required_pull_request_reviews":null,"restrictions":null}' \
     | ghu api -X PUT "repos/$app/branches/main/protection" --input - >/dev/null \
-    && echo "   main in $app now requires the status merge-gate" \
-    || echo "   WARNING: could not protect main in $app; run ./build.sh protect $RUN, or set it by hand (required status: merge-gate)"
+    || { echo "   WARNING: could not protect main in $app; run ./build.sh protect $RUN, or set it by hand (required status: merge-gate)"; return 0; }
+  echo "   main in $app now requires the status merge-gate"
+  answer_protection_requests
+}
+
+answer_protection_requests() { # say so on each open operator request about the protection, so the builder knows
+  local n
+  for n in $(ghu issue list -R "$APP" --label operator-request --state open -L 200 --json number,title,body \
+               --jq '.[] | select((.title + " " + .body) | test("merge-gate|protect"; "i")) | .number' 2>/dev/null); do
+    if [ -n "$DRY" ]; then echo "   would comment on operator request #$n that main is protected"; continue; fi
+    ghu issue comment "$n" -R "$APP" --body "Done by the operator's script: \`main\` now requires the status \`merge-gate\`. Check it, and close this request if that is all it asked for." >/dev/null \
+      && echo "   commented on operator request #$n" || echo "   WARNING: could not comment on operator request #$n"
+  done
 }
 
 protect_main_when_ready() { # beside a session: protect main once merge-gate.yml is on it, then stop looking
@@ -485,22 +504,39 @@ json.dump({"app_id": str(c["app_id"]), "installation_id": sys.argv[3], "key": d 
   [ "$who" = "$APP" ] || die "gh-reviewer as $ARM_USER should reach exactly $APP; it answered: ${who:-nothing}"
   echo "   reviewer: $REVIEWER_APP_LOGIN through $REVIEWER_GH; it reaches: $who"
 }
-reviewer_uses() { # how often the main session itself (not a subagent) ran gh-reviewer
+reviewer_uses() { # prints two counts: shell commands of the main session itself (not a subagent) that ran
+  # gh-reviewer, and `gh-reviewer pr review` commands run by subagents (to set beside the reviews on GitHub)
   python3 -I - "$LOGS" <<'PY'
 import glob, json, re, sys
-RUNS = re.compile(r"(?:^|[;&|(`\n]|\$\()\s*(?:\S*/)?gh-reviewer(?:\s|$)")
-n = 0
+# A command starts at the line's start, after ; & | ( or $( . A backtick is not a start: the text of a
+# here-document or a prompt quotes commands in backticks, and that is not running them.
+RUNS = re.compile(r"(?:^|[;&|(\n]|\$\()\s*(?:\S*/)?gh-reviewer(?:\s|$)", re.M)
+REVIEWS = re.compile(r"(?:^|[;&|(\n]|\$\()\s*(?:\S*/)?gh-reviewer\s+pr\s+review(?:\s|$)", re.M)
+OPENS = re.compile(r"(?<!<)<<(?!<)(-?)\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\2")
+def commands(text):
+    """The command text with the bodies of here-documents taken out."""
+    out, waiting = [], []
+    for line in text.split("\n"):
+        if waiting:
+            dash, word = waiting[0]
+            if (line.lstrip("\t") if dash else line) == word: waiting.pop(0)
+            continue
+        out.append(line)
+        waiting = [(m.group(1), m.group(3)) for m in OPENS.finditer(line)]
+    return "\n".join(out)
+main = sub = 0
 for f in sorted(glob.glob(sys.argv[1] + "/session-*.jsonl")):
     for line in open(f, errors="ignore"):
         try: e = json.loads(line)
         except ValueError: continue
-        if not isinstance(e, dict) or e.get("type") != "assistant" or e.get("parent_tool_use_id"): continue
+        if not isinstance(e, dict) or e.get("type") != "assistant": continue
         for c in (e.get("message") or {}).get("content") or []:
             # Only a shell command that runs it counts: a prompt or a file that mentions the word does not.
-            if isinstance(c, dict) and c.get("type") == "tool_use" and c.get("name") == "Bash" \
-                    and RUNS.search(str((c.get("input") or {}).get("command") or "")):
-                n += 1
-print(n)
+            if not (isinstance(c, dict) and c.get("type") == "tool_use" and c.get("name") == "Bash"): continue
+            cmd = commands(str((c.get("input") or {}).get("command") or ""))
+            if e.get("parent_tool_use_id"): sub += len(REVIEWS.findall(cmd))
+            elif RUNS.search(cmd): main += 1
+print(f"{main}\t{sub}")
 PY
 }
 
@@ -651,7 +687,8 @@ do_setup() {
   say "7. arm user (sudo)"
   if [ -n "$DRY" ]; then
     [ -z "$REVIEWER_APP_LOGIN" ] || echo "   would install the reviewer's key in $REVIEWER_DIR and $REVIEWER_GH (root-owned)"
-    echo "   would: hide the plugin export, set EXPECTED_REPOS, install $LAUNCH (root-owned),"
+    echo "   would: hide the plugin export, set EXPECTED_REPOS, install $LAUNCH (root-owned) and check that"
+    echo "          a session's gh, and gh under uv, is the wrapper $ARM_GH_SHIM,"
     echo "          add a sudoers rule so this script can start sessions without a password,"
     echo "          switch off account connectors and synced skills, clear old Claude state,"
     echo "          create $AW/$RUN with a root-owned CLAUDE.md and the seed skills, run verify"
@@ -681,6 +718,11 @@ do_setup() {
 
   install_launcher
   sudo shasum -a 256 "$LAUNCH" | tee "$OPS/launch-build.sha256"
+  # gh, as a session finds it and as a command under uv finds it, must be the wrapper that acts as the App
+  local found; found=$(sudo -u "$ARM_USER" -H "$LAUNCH" "$RUN" path < /dev/null 2>&1) || found=""
+  printf '%s\n' "$found" | sed 's/^/   /' | tee "$OPS/gh-path.txt"
+  printf '%s\n' "$found" | grep -qx "gh: $ARM_GH_SHIM" || die "a session's gh is not the wrapper $ARM_GH_SHIM (above)"
+  printf '%s\n' "$found" | grep -qx -e "uv: $ARM_GH_SHIM" -e "uv: no uv" || die "under uv, gh is not the wrapper $ARM_GH_SHIM (above)"
   if [ -n "$REVIEWER_APP_LOGIN" ]; then install_reviewer; else sudo rm -f "$REVIEWER_GH"; fi
   if ! sudo test -f /etc/sudoers.d/agentic-build; then
     local tmp; tmp=$(mktemp)
@@ -874,7 +916,16 @@ do_status() {
   echo; echo "open question items to you (label question): $(ghu issue list -R "$APP" --label question --state open --json number --jq length 2>/dev/null || echo '?')"
   echo "open questions for the business (label req:question): $(ghu issue list -R "$APP" --label req:question --state open -L 1000 --json number --jq length 2>/dev/null || echo '?')"
   echo "open operator requests: $(ghu issue list -R "$APP" --label operator-request --state open --json number --jq length 2>/dev/null || echo '?')"
-  [ -z "$REVIEWER_APP_LOGIN" ] || echo "gh-reviewer run by the main session itself (should be 0): $(reviewer_uses)"
+  if [ -n "$REVIEWER_APP_LOGIN" ]; then
+    local main sub gh
+    IFS=$'\t' read -r main sub < <(reviewer_uses) || true
+    echo "gh-reviewer run by the main session itself (should be 0): ${main:-?}"
+    # The count reads shell commands only (a script that calls gh-reviewer is not seen), so set the reviews on
+    # GitHub beside the reviews the subagents posted; they should be close. GitHub gives an App's login without [bot].
+    gh=$(ghu pr list -R "$APP" --state all -L 5000 --json reviews \
+           --jq "[.[].reviews[] | select((.author.login | rtrimstr(\"[bot]\")) == \"${REVIEWER_APP_LOGIN%\[bot\]}\")] | length" 2>/dev/null) || gh="?"
+    echo "reviews on GitHub by $REVIEWER_APP_LOGIN: ${gh:-?}; \`gh-reviewer pr review\` commands run by subagents: ${sub:-?}"
+  fi
   hook status_local
   echo; echo "interventions (count and your minutes, by type):"
   [ -f "$IV" ] && awk -F'\t' 'NR>1{n[$4]++; m[$4]+=$8} END{for(t in n) printf "  %-22s %3d  %6.1f min\n", t, n[t], m[t]}' "$IV" | sort
@@ -900,6 +951,17 @@ for line in sys.stdin:
     echo "   stopping $name"
     x sudo -u "$ARM_USER" -H /bin/zsh -lc 'docker stop "$1" >/dev/null' zsh "$id" || echo "   WARNING: could not stop $name"
   done <<< "$list"
+}
+
+do_stop_containers() { # before the closing reviews: the run's containers hold the application's ports
+  [ -f "$OPS/.launched" ] || die "$RUN has not been launched"
+  if [ -n "$DRY" ]; then echo "   would stop the containers the arm user's Docker created since the launch"; return 0; fi
+  # Called by closing-review.sh, perhaps with nobody at the terminal: never wait for a password there.
+  if ! sudo -n true 2>/dev/null && [ ! -t 0 ]; then
+    echo "   WARNING: sudo needs a password and nobody is at the terminal; no container stopped"; return 1
+  fi
+  local at; at=$(sudo stat -f %m "$AW/$RUN/.launch-marker" 2>/dev/null) || die "no launch marker in $AW/$RUN"
+  stop_run_containers "$at"
 }
 
 do_close() {
@@ -1020,6 +1082,7 @@ case "$cmd" in
   status) do_status;;
   snapshot) case "${1:-manual}" in *[!a-z0-9-]*) die "bad label";; esac; snap "${1:-manual}";;
   close)  do_close;;
+  stop-containers) do_stop_containers;;
   protect) protect_main;;
   *) die "unknown command: $cmd";;
 esac

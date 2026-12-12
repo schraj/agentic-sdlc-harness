@@ -50,9 +50,9 @@ continue past the design gate only on an approval that is newer than the last ch
 
 | File | What it is |
 |---|---|
-| `build.sh` | The driver: `setup`, `launch`, `resume`, `ask`, `status`, `close`, `auth`. Usage at the top of the file. `DRY=1` prints what `setup` and `close` would change |
+| `build.sh` | The driver: `setup`, `launch`, `resume`, `ask`, `status`, `close`, `auth`, `protect`, `snapshot`, `stop-containers`. Usage at the top of the file. `DRY=1` prints what `setup` and `close` would change |
 | `launch-build.sh` | Starts one headless session as the arm user. Installed root-owned in the arm user's home by `setup` |
-| `closing-review.sh` | The closing reviews at the closing-review gate (see `../review/README.md`). The reviewers' rubric and prompts are not included |
+| `closing-review.sh` | The closing reviews at the closing-review gate (see `../review/README.md`). It first stops the run's containers and refuses to start while a port the application's compose files publish is in use. The reviewers' rubric and prompts are not included |
 | `after-close.sh` | Two repairs after a close: put a closed run's session back so the agent can still be asked a question, and archive its workspaces |
 | `snapshot.py` | Saves both repositories at a gate and restores them into a new run's empty repositories (see "Snapshots and replays"). Standard library only |
 | `fill_brief.py` | Fills one marked block of the brief from the project profile and the values `build.sh` passes it. Standard library only |
@@ -212,6 +212,13 @@ What to keep in mind:
   the user running it.
 - macOS only as written (`osascript`, `stat -f`, `sudo -iu`).
 - The closing reviewers run as the operator's user, so "read nothing outside your folder" is an
-  instruction to them, not a wall.
+  instruction to them, not a wall. What the scripts do: stop the run's containers first, and refuse
+  to start while a port the application publishes is in use.
+- `build.sh` works from `/`, so the paths in `config.env` must be absolute; it checks the ones it
+  would otherwise read from the current folder.
+- `status` prints how often the main session itself ran `gh-reviewer` (commands only: the text of a
+  here-document or a prompt is not a run), and beside it the reviews on GitHub by the reviewer's login
+  and the `gh-reviewer pr review` commands its subagents ran. A script that calls `gh-reviewer` is not
+  seen by the first count; a gap between the other two is the sign of it.
 - Branch protection is not set on the run's repositories; the merge rule is the agent's to keep and
   is checked afterwards.
