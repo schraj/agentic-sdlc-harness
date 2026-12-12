@@ -3,7 +3,8 @@
 // "Two tiers"). One switch: the repository variable E2E_TIERS. Node's standard library only. It runs in the `checks` job.
 //
 //   A pull request that changes only documents (DOCUMENTS below, as ci/merge-check.mjs counts them) starts no E2E or
-//   legacy job: output `code=false`, and the workflow skips every job but `checks`. Every other event is code.
+//   legacy job: output `code=false`, and the workflow skips every job but `checks`. Every other event is code, and so is
+//   a pull request that changes more files than GitHub lists (its file list is capped: what it leaves out may be code).
 //
 //   off (unset, or anything but `on`; the default): the whole suite, sharded (`e2e-full`), on every event.
 //   on: a pull request runs `e2e-smoke` (the smoke set, the tests its contract cites, the spec files it changes), or
@@ -19,7 +20,8 @@
 // still exist, for the spec selection), E2E_DIR, E2E_SHARDS, LEGACY_SHARDS, LEGACY_EVERY_PR (exactly `on`, set in the
 // workflow's env as in merge-gate.yml: the whole legacy suite on every pull request and every push to main, as well as
 // on the schedule, for a project whose legacy system starts in seconds; ci/merge-check.mjs then asks every pull request
-// that changes more than documents for a passing legacy job).
+// that changes more than documents for a passing legacy job), PR_CHANGED_FILES (the pull request's own count of the
+// files it changes) and LISTED (how many of them the file list gave).
 // Gate inputs (env): PLAN_RESULT, PLAN_SMOKE, PLAN_FULL, SMOKE_RESULT, FULL_RESULT (the `needs` results).
 import { appendFileSync } from 'node:fs';
 import path from 'node:path';
@@ -59,13 +61,17 @@ export function legacyPlan({ event, labels = [], changed = [], root = '', everyE
   return { legacy: 'all', specs: [] };
 }
 
+/** Whether GitHub's list of a pull request's files left some out: it says it changes more files than were listed. */
+export const listCut = (changedFiles, listed) => Number(changedFiles) > Number(listed);
+
 /** The plan. `tiers`: the variable's value; `labels`: the pull request's label names; `files`: every path a pull request
- * touches (an empty list is never taken for documents only). */
+ * touches (an empty list is never taken for documents only); `changedFiles`, `listed`: the pull request's count of its
+ * files and how many the list gave (a list that left some out is never taken for documents only). */
 export function e2ePlan({ tiers, event, ref, labels = [], files = [], changed = [], e2eDir = '.', shards = 2, legacyShards = 2,
-  legacyEveryPr }) {
+  legacyEveryPr, changedFiles, listed }) {
   const on = (tiers ?? '').trim() === 'on';
   const pr = event === 'pull_request';
-  const code = !pr || !files.length || files.some((f) => !isDocument(f));
+  const code = !pr || !files.length || files.some((f) => !isDocument(f)) || listCut(changedFiles, listed);
   const everyEvent = (legacyEveryPr ?? '').trim() === 'on';
   const lp = code ? legacyPlan({ event, labels, changed, root: e2eRoot(e2eDir), everyEvent }) : { legacy: 'none', specs: [] };
   // The comparison reads the whole new suite's reports, so a run that compares (the whole legacy suite) runs it too.
@@ -123,7 +129,9 @@ function main(argv, env) {
   const p = e2ePlan({ tiers: env.E2E_TIERS, event: env.EVENT, ref: env.REF, labels: parseLabels(env.LABELS),
     files: (env.FILES ?? '').split('\n').map((l) => l.trim()).filter(Boolean),
     changed: (env.CHANGED ?? '').split('\n').map((l) => l.trim()).filter(Boolean),
-    e2eDir: env.E2E_DIR, shards: env.E2E_SHARDS, legacyShards: env.LEGACY_SHARDS, legacyEveryPr: env.LEGACY_EVERY_PR });
+    e2eDir: env.E2E_DIR, shards: env.E2E_SHARDS, legacyShards: env.LEGACY_SHARDS, legacyEveryPr: env.LEGACY_EVERY_PR,
+    changedFiles: env.PR_CHANGED_FILES, listed: env.LISTED });
+  if (listCut(env.PR_CHANGED_FILES, env.LISTED)) console.error(`checks: the pull request changes ${env.PR_CHANGED_FILES} files and GitHub listed ${env.LISTED}: taken for code`);
   const out = [
     `tiers=${p.tiers ? 'on' : 'off'}`, `code=${p.code}`, `smoke=${p.smoke}`, `full=${p.full}`, `main-red=${p.mainRed}`, `check-main=${p.checkMain}`,
     `shards=${JSON.stringify(p.shards)}`, `legacy=${p.legacy}`, `legacy-specs=${p.legacySpecs.join(' ')}`,

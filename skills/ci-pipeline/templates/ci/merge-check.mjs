@@ -27,7 +27,7 @@
 //   4. no open "BROKEN: main is red" item, unless labelled fixes-main;
 //   5. a pull request that changes more than documents has an APPROVED review by a login in REVIEWER_LOGINS on its
 //      head commit. A file counts by its new path and, when renamed, by its old one (a code file moved into docs/ is
-//      code). Documents are the paths in UNREVIEWED_PATHS (docs/, AGENTS.md, CLAUDE.md, FINAL-REPORT.md: what
+//      code; a pull request that changes more files than GitHub lists is code). Documents are the paths in UNREVIEWED_PATHS (docs/, AGENTS.md, CLAUDE.md, FINAL-REPORT.md: what
 //      the brief does not count as a code change); everything else is reviewed: code, tests, their configuration,
 //      package.json, a gate. A file in REVIEWED_LISTS (the exceptions file, the pending allow-list) needs the review
 //      wherever it lives. A new commit needs a new review: only a review on the head counts, and of the reviewer's
@@ -75,6 +75,8 @@ const REVIEWED_LISTS = setting('REVIEWED_LISTS', [`${ROOT}e2e/parity-exceptions.
 const UNREVIEWED = setting('UNREVIEWED_PATHS', ['docs/', 'AGENTS.md', 'CLAUDE.md', 'FINAL-REPORT.md']);
 const COMPANIONS = setting('GATE_COMPANIONS', ['test/', '.agent/', 'package.json', 'package-lock.json']);
 const LEGACY_EVERY_PR = (process.env.LEGACY_EVERY_PR ?? '').trim() === 'on';
+/** Stands for the files GitHub left out of a pull request's list (it lists a capped number): never a document. */
+export const UNLISTED = '(files beyond the list GitHub gives)';
 /** Whether a path list names the file: an entry ending in `/` is a folder, any other entry one file. */
 const names = (paths, f) => paths.some((p) => (p.endsWith('/') ? f.startsWith(p) : f === p));
 export const isGate = (f) => names(GATES, f);
@@ -184,7 +186,11 @@ if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.a
     defaultBranch ??= one(`repos/${repo}`).default_branch;
     if (!defaultBranch || p.base?.ref !== defaultBranch) why.push(`the base is not the default branch (${p.base?.ref ?? 'unknown'} into which it merges; the gate passes only pull requests into ${defaultBranch || 'the default branch'})`);
     // A renamed file counts by both its names: a code file moved under docs/ is still a change to code.
-    const files = [...new Set(api(`repos/${repo}/pulls/${pr}/files?per_page=100`).flatMap((f) => [f.filename, f.previous_filename].filter(Boolean)))];
+    // GitHub lists a capped number of a pull request's files (paginated here): when the pull request says it changes more
+    // than were listed, what was left out may be code, so it stands in the list as a file that is not a document.
+    const listed = api(`repos/${repo}/pulls/${pr}/files?per_page=100`);
+    const files = [...new Set(listed.flatMap((f) => [f.filename, f.previous_filename].filter(Boolean)))];
+    if (Number(p.changed_files) > listed.length) files.push(UNLISTED);
 
     // 1
     const runs = currentCheckRuns(api(`repos/${repo}/commits/${head}/check-runs?per_page=100`),

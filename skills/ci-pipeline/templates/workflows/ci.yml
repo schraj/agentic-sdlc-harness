@@ -120,7 +120,9 @@ __SETUP_BUN__      - run: __PM_INSTALL__
             # decided on all of them. The spec selection reads the paths that still exist.
             FILES=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[] | .filename, (.previous_filename // empty)')
             CHANGED=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[] | select(.status != "removed") | .filename')
-            export FILES CHANGED
+            # GitHub lists a capped number of files: more changed than listed is taken for code (ci/e2e-plan.mjs).
+            LISTED=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename' | grep -c . || true)
+            export FILES CHANGED LISTED
           fi
           node ci/e2e-plan.mjs
         env:
@@ -129,6 +131,7 @@ __SETUP_BUN__      - run: __PM_INSTALL__
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
           PR: ${{ github.event.pull_request.number }}
+          PR_CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
           LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
       # A test switched off in the source (skip, only, todo, fixme, fail, fails, skipIf, runIf; `Skip =` in C#) fails here,
       # before anything runs: ci/junit-check.mjs sees only what a report shows, and Vitest's `it.fails` shows nothing.

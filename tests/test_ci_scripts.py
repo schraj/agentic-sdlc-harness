@@ -148,6 +148,19 @@ def test_a_file_renamed_into_docs_is_code_for_the_plan():
         assert """--jq '.[] | .filename, (.previous_filename // empty)'""" in wf, name
 
 
+def test_plan_takes_a_pull_request_with_more_files_than_github_lists_for_code():
+    # GitHub lists at most a set number of a pull request's files; the pull request says how many it changes
+    assert plan(files=["docs/a.md"], changedFiles=3001, listed=3000, **PR)["code"] is True
+    assert plan(files=["docs/a.md"], changedFiles=1, listed=1, **PR)["code"] is False
+    for changed, code in (("3001", "true"), ("1", "false")):
+        r = run_plan({"EVENT": "pull_request", "REF": "refs/pull/7/merge", "FILES": "docs/a.md\n", "LISTED": "1", "PR_CHANGED_FILES": changed})
+        assert r.returncode == 0 and f"code={code}\n" in r.stdout, (changed, r.stdout, r.stderr)
+    for name in ("ci.yml", "ci-node.yml"):
+        plan_step = (ROOT / "skills/ci-pipeline/templates/workflows" / name).read_text().split("- id: plan")[1].split("\n      - ")[0]
+        assert "PR_CHANGED_FILES: ${{ github.event.pull_request.changed_files }}" in plan_step and "LISTED=" in plan_step, name
+        assert plan_step.count("gh api --paginate") == plan_step.count("gh api"), name
+
+
 DOC_SETS = [["docs/a.md"], ["AGENTS.md", "CLAUDE.md", "FINAL-REPORT.md", "docs/decisions/DR-01.md"], ["README.md"], ["docs/a.md", "src/x.ts"],
             ["e2e/parity-exceptions.yaml"], ["documents/x.md"], ["web/AGENTS.md"], ["ci/merge-check.mjs"], ["docs/ci/x.md"]]
 
@@ -1661,3 +1674,14 @@ def test_merge_check_judges_a_retargeted_pull_request_on_its_new_base(merge_chec
     status, out = merge_check(state)
     assert status == 1 and "has no APPROVED review" in out and "base is not" not in out, out
 
+
+
+
+def test_merge_check_takes_a_pull_request_with_more_files_than_github_lists_for_code(merge_check):
+    state = merge_state(["docs/a.md"], checks=["checks"], reviews=())
+    assert merge_check(state)[0] == 0
+    state["api"]["repos/o/r/pulls/7"]["changed_files"] = 3001          # GitHub listed one of them
+    status, out = merge_check(state)
+    assert status == 1 and "has no APPROVED review" in out and "backend: no run on the head commit" in out, out
+    state["api"]["repos/o/r/pulls/7"]["changed_files"] = 1
+    assert merge_check(state)[0] == 0
