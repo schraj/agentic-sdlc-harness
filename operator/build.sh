@@ -1014,7 +1014,13 @@ do_close() {
   if [ -z "$DRY" ]; then
     ghu issue list -R "$APP" --state all -L 5000 --json number,title,labels,state,createdAt,closedAt,author,body,comments > "$OPS/github/issues.json"
     ghu pr list    -R "$APP" --state all -L 5000 --json number,title,labels,state,createdAt,mergedAt,author,body,comments,reviews > "$OPS/github/prs.json"
-    ghu run list   -R "$APP" -L 1000 --json databaseId,name,event,status,conclusion,headBranch,createdAt > "$OPS/github/runs.json"
+    local nruns; nruns=$(ghu api "repos/$APP/actions/runs?per_page=1" --jq .total_count 2>/dev/null) || nruns=""
+    case "$nruns" in ''|0|*[!0-9]*) nruns=5000;; esac   # gh run list stops at -L: ask for all of them
+    ghu run list   -R "$APP" -L "$nruns" --json databaseId,name,event,status,conclusion,headBranch,createdAt > "$OPS/github/runs.json"
+    # runs and runner minutes per merged pull request, by workflow and job (reads every run's jobs: a few minutes)
+    python3 -I "$HERE/ci_cost.py" "$APP" "$OPS/ci-cost.txt" >/dev/null || echo "   WARNING: ci_cost.py failed; run it by hand: $HERE/ci_cost.py $APP $OPS/ci-cost.txt"
+    [ ! -f "$OPS/ci-cost.txt" ] || head -2 "$OPS/ci-cost.txt" | sed 's/^/   /'
+  else echo "   would export issues, pull requests and runs, and write $OPS/ci-cost.txt (ci_cost.py)"
   fi
 
   say "3. legacy repository untouched"
@@ -1058,7 +1064,9 @@ do_close() {
 
   say "7. summary for the run log"
   if [ -z "$DRY" ]; then
-    { echo "run $RUN, closed $(now)"; echo; do_status; echo; echo "review by hand: files-outside-workspace.txt, web-access.txt"; } | tee "$OPS/summary.txt"
+    { echo "run $RUN, closed $(now)"; echo; do_status; echo
+      [ ! -f "$OPS/ci-cost.txt" ] || { cat "$OPS/ci-cost.txt"; echo; }
+      echo "review by hand: files-outside-workspace.txt, web-access.txt"; } | tee "$OPS/summary.txt"
   fi
 }
 

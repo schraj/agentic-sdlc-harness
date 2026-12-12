@@ -54,6 +54,7 @@ continue past the design gate only on an approval that is newer than the last ch
 | `launch-build.sh` | Starts one headless session as the arm user. Installed root-owned in the arm user's home by `setup` |
 | `closing-review.sh` | The closing reviews at the closing-review gate (see `../review/README.md`). It first stops the run's containers and refuses to start while a port the application's compose files publish is in use. The reviewers' rubric and prompts are not included |
 | `after-close.sh` | Two repairs after a close: put a closed run's session back so the agent can still be asked a question, and archive its workspaces |
+| `ci_cost.py` | Runs and runner minutes per merged pull request of the run's application repository, by workflow and by job. `close` writes them to `RUN/ci-cost.txt` and the summary. Standard library and `gh` |
 | `snapshot.py` | Saves both repositories at a gate and restores them into a new run's empty repositories (see "Snapshots and replays"). Standard library only |
 | `fill_brief.py` | Fills one marked block of the brief from the project profile and the values `build.sh` passes it. Standard library only |
 | `local.sh` (yours, optional) | Additions for one machine that are not published: `build.sh` sources it last and calls the hooks it defines (listed at the end of `build.sh`) |
