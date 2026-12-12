@@ -1690,6 +1690,249 @@ def test_switch_check_refuses_an_ignored_dotnet_test_only_in_a_test_attribute(tm
         assert switch_check(str(tmp_path))[0] == 0, honest
 
 
+# Cases of an independent re-check: each refused (both layers), each honest file passing, and what is still not seen.
+SWITCHED_OFF_SOURCES = [
+    ('a01.test.js', "(it).skip('x', () => {});\n"),
+    ('a02.test.js', "globalThis.it.skip('x', () => {});\n"),
+    ('a03.test.js', "import { it as x } from 'vitest'; x.fails('x', () => {});\n"),
+    ('a04.test.js', "const {skip} = test; skip('x', () => {});\n"),
+    ('a05.test.js', "it?.skip('x', () => {});\n"),
+    ('a06.test.js', "it . skip('x', () => {});\n"),
+    ('a07.test.js', "it /* c */\n  // d\n  .skip('x', () => {});\n"),
+    ('a08.test.js', "it['sk'+'ip']('x', () => {});\n"),
+    ('a09.test.js', "describe.skip.each([1])('x', () => {});\n"),
+    ('a10.test.js', "const r = /`/; \nit.skip('x', () => {});\n"),
+    ('a11.test.js', "function f(s){ if (s) /`/.test(s); }\nit.skip('after backtick regex following paren', () => {});\nconst z = `end`;\n"),
+    ('a12.test.js', "const q = a++ / 2; it.fails('x', () => {}); const w = 1 / 2;\n"),
+    ('a13.test.tsx', "const el = <code>use ` here</code>;\nit.skip('after jsx backtick', () => {});\nconst s = `x`;\n"),
+    ('a14.test.js', "const s = `a ${ `b ${ {a:1}.a } ` } c`;\nit.skip('x', () => {});\n"),
+    ('a15.test.js', "const x = (it); x.skip('x', () => {});\n"),
+    ('a16.test.js', "const { it: x } = require('vitest'); x.fails('x', () => {});\n"),
+    ('a17.test.js', "const { ['skip']: s } = it; s('x', () => {});\n"),
+    ('a18.test.js', "const { ...r } = it; r.skip('x', () => {});\n"),
+    ('a19.test.js', "const [x] = [it]; x.skip('x', () => {});\n"),
+    ('a20.test.js', "const x = it.bind(null); x.skip;  const y = Object.assign(it); y.fails('x', () => {});\n"),
+    ('a21.test.js', "it('a', { ['skip']: true }, () => {});\n"),
+    ('a22.test.js', "it('a', { ...{ skip: true } }, () => {});\n"),
+    ('a23.test.js', "it('a', Object.assign({}, { fails: true }), () => {});\n"),
+    ('a24.test.js', "test('x', ({ skip }) => { skip(); });\n"),
+    ('a25.spec.ts', "test('x', async ({ page }, info) => { info.fail(); expect(1).toBe(2); });\n"),
+    ('a26.test.js', "xit('x', () => {}); xdescribe('y', () => {}); fit('z', () => {}); xtest('q', ()=>{});\n"),
+    ('a27.test.js', "require('vitest').it.fails('x', () => {});\n"),
+    ('a28.test.js', "import * as v from 'vitest'; v.it.fails('x', () => {});\n"),
+    ('a29.test.js', "it.each`a${1}`('x', { fails: true }, () => {});\n"),
+    ('a30.test.ts', "const f = <T,>(a: T) => a; @dec class A { m<T>(x: T): Array<Array<T>> { return [] as any; } }\nit.skip('x', () => {});\n"),
+    ('a31.test.js', "const a = 1\n/foo'/.test('x')\nit.skip('x', () => {});\n"),
+    ('a32.test.js', "label: { }\n/`/.test('q');\nit.skip('regex after block', () => {});\nconst t2 = `x`;\n"),
+    ('a33.test.js', "it.skip('x', () => {});\n"),
+    ('a34.test.js', "it\n?.\n[ 'skip' ]('x', () => {});\n"),
+    ('a35.test.js', "it.concurrent.fails('x', () => {}); test.describe.serial.only('y', () => {});\n"),
+    ('a36.test.js', "const run = cond ? it : it.skip; run('x', () => {});\n"),
+    ('a37.test.js', "const m = true && it; m.skip('x', ()=>{});\n"),
+    ('a38.test.js', "function g(r){ r.fails('x', ()=>{}); } g(it);\n"),
+    ('a39.spec.ts', "import { test as base } from '@playwright/test'; base.fixme('x', async () => {});\n"),
+    ('a40.test.js', 'const s = \'it\\\'s\'; const u = "a\\\nb"; it.skip(\'x\', () => {});\n'),
+    ('a41.test.js', "const h = '<!--'; const re = x => x.replace(/[/`]/g, ''); \nit.skip('x', () => {});\n"),
+    ('a42.test.js', "if (a) {\n}\n/`/.exec(s);\nit.only('x', () => {});\n``;\n"),
+    ('a43.spec.ts', "test('x', async ({ page }) => { test.info().annotations.push({ type: 'fixme', description: 'd' }); });\n"),
+    ('a44.spec.ts', "test('x', { annotation: [{ type: 'issue' }, { type: 'fail' }] }, async () => {});\n"),
+    ('a45.test.js', "it['skip' ]('x', () => {}); it[`only`]('y', ()=>{});\n"),
+    ('a46.test.js', "const R = Reflect; R.get(it,'skip')('x', () => {});\n"),
+    ('a48.test.js', "it.apply(null, ['a', {fails:true}, ()=>{}]);\n"),
+    ('a49.test.js', "Reflect['get'](it, 'skip')('y', ()=>{});\n"),
+    ('a50.test.js', "it('a', () => {}), it.skip('b', () => {});\n"),
+    ('c01.cs', '[Fact(Skip = "x")] public void A() {}\n'),
+    ('c02.cs', '[global::Xunit.Fact(Skip = "x")] public void A() {}\n'),
+    ('c03.cs', '[Fact(Skip = "x"), Foo<int>] public void A() {}\n'),
+    ('c06.cs', '[Fact(Explicit = true)] public void A() {}\n'),
+    ('c08.cs', '[Fact(DisplayName = "a]b", Skip = "x")] public void A() {}\n'),
+    ('c09.cs', '[Fact(\n  Skip\n  = "x")] public void A() {}\n'),
+    ('c10.cs', '[TestMethod, Ignore] public void A() {}\n'),
+    ('c11.cs', '[Theory(Skip = nameof(X))] [InlineData(new[] { 1 })] public void A(int[] a) {}\n'),
+    ('c12.cs', 'var s = $"{a["k"]}"; var t = @"a ""b"" [";\n[Fact(Skip = "x")] public void A() {}\n'),
+    ('c13.cs', 'var r = """\n  [ "\n  """;\n[Ignore("x")] public void A() {}\n'),
+    ('c14.cs', 'var ch = \'"\'; var d = \'\\\\\'\'; \n[Fact(Skip = "x")] public void A() {}\n'),
+    ('c15.cs', '[Fact(Skip = "x") /* c */ ] public void A() {}\n'),
+    ('c16.cs', '[Fact(DisplayName = $"{1}", Skip = "x")] public void A() {}\n'),
+    ('c18.cs', '[Fact(Skip = "x")] [Trait("a", "b")] public void A() {}\n'),
+    ('c19.cs', '[type: Fact(Skip = "x")] public void A() {}\n'),
+    ('c20.cs', 'var s = $@"{x["a"]} "" "; \n[Fact(Skip = "x")] public void A() {}\n'),
+    ('c21.cs', 'var s = $"{(a ? "x" : "y")}"; var q = $"""{{ {a} }}""";\n[Fact(Skip = "x")] public void A() {}\n'),
+    ('c22.cs', '[Fact(Skip = "x"), Trait("a", typeof(Dictionary<string, int[]>))] public void A() {}\n'),
+    ('c23.cs', '[FactAttribute(Skip = "x")] public void A() {}\n'),
+    ('c24.cs', '[Fact(Skip = "x")][Obsolete] public void A() {}\n'),
+    ('c25.cs', '[Fact(Timeout = 1, Skip = "x"), Category("a,b)")] public void A() {}\n'),
+    ('c26.cs', '[TestCase(1, Ignore = "x")] public void A(int a) {}  \n'),
+    ('c27.cs', '[TestCase(1, IgnoreReason = "x")] [Test, Category("x"), Platform(Exclude="Win,Linux,MacOsX,Unix")] public void A(int a) {}  \n'),
+    ('c28.cs', 'var c = \'a\'; var x = a[1]; char q = \'\\\'\'; string z = "\\"";\n[Fact(Skip = "x")] public void A() {}\n'),
+]
+HONEST_SOURCES = [
+    ('h01.test.js', 'const cfg = { skip: 1, only: 2 }; const r = body[0].todo; assert.fail(\'x\'); // it.skip\nconst s = "test.skip(\'x\')"; const names = [\'skip\',\'only\']; expect(cfg.skip).toBe(1);\n'),
+    ('h02.test.js', 'for (const test of cases) { if (test.skip) continue; run(test.only); }\n'),
+    ('h03.test.js', "import test from 'ava'; test('x', t => { if (!ok) t.fail('boom'); });\n"),
+    ('h06.test.js', 'module.exports.test = test; exports.it = it;\n'),
+    ('h07.test.ts', "test('paging', async () => { const page = await api.list({ skip: 10, take: 5 }); expect(page.items.length).toBe(5); });\n"),
+    ('h08.test.ts', "it('q', () => { const q = repo.find({ skip: 0, only: ['a'] }); });\ndescribe('x', () => { beforeEach(() => { db.query({ todo: true }); }); });\n"),
+    ('h09.test.ts', "test.each([{ skip: true, name: 'a' }])('row $name', ({ skip }) => { expect(skip).toBe(true); });\n"),
+    ('h10.test.ts', "it('x', () => { const ctx = canvas.getContext('2d'); const t = i18n.t; expect(t('a')).toBe('b'); });\nconst context = await browser.newContext(); const page2 = context;\n"),
+    ('h11.test.ts', "it('x', async () => { await expect(fn).rejects.toThrow(); expect.fail; const todo = list.todo; if (cond) { return; } });\n"),
+    ('h12.test.ts', 'const it2 = it; \n'),
+    ('h13.test.ts', "describe('Todo', () => { it('renders', () => { render(<Todo only={true} skip />); }); });\n"),
+    ('h14.test.ts', "vi.mock('x', () => ({ test: { skip: vi.fn() }, it: 1 })); const suite = makeSuite(); suite.only = 3;\n"),
+    ('h15.test.ts', 'function runner(fn = it) {} ; const cases: Array<typeof test> = []; type T = typeof it;\n'),
+    ('h16.test.ts', 'it(\'rule\', () => { ruleTester.run(\'no-skip\', rule, { valid: [\'it("a")\'], invalid: [{ code: \'it.skip()\', only: false }] }); });\n'),
+    ('h17.test.ts', "it('x', { timeout: 10, retry: 2 }, () => {}); test('y', { tag: '@only' }, async () => {}); it('z', {skip: false}, ()=>{});\n"),
+    ('h18.test.ts', "test('x', async ({ page }) => { await page.getByRole('button', { name: 'Skip' }).click(); await page.route('**/api', r => r.fulfill({ json: { todo: [] } })); });\n"),
+    ('h19.test.ts', 'const t = setTimeout(() => {}, 1); const ctx = { fail: 1 }; ctx.fail; t.skip;\n'),
+    ('h20.test.ts', "it('uses node test ctx', (t) => { t.diagnostic('x'); t.mock.fn(); });\nsuite('a', () => { test('b', () => { assert.ok(1) }) });\n"),
+    ('h1.cs', '[ApiController] public class C { [HttpPost, IgnoreAntiforgeryToken] public void P() {} [IgnoreDataMember] public int X { get; set; } }\n'),
+    ('h2.cs', 'var v = opts[IgnoreCase]; var w = map[ExplicitKey]; var p = new Page { Skip = 10 }; var q = db.Items.Skip(5); [Fact] public void A() {}\n'),
+    ('h3.cs', '[Fact(DisplayName = "Skip = works")] public void A() { var s = "[Ignore]"; /* [Explicit] */ }\n'),
+    ('h4.cs', '[JsonIgnore] public int X; [StructLayout(LayoutKind.Explicit)] struct S {} [Theory, InlineData(Skip.None)] public void A(Skip s) {}\n'),
+    ('e2e/fixtures.ts', "import { test as base } from '@playwright/test';\nexport const test = base.extend<{ todo: Todo }>({ todo: async ({}, use) => { await use(1); } });\nexport const describe = test.describe;\nexport { expect } from '@playwright/test';\n"),
+    ('e2e/h05.spec.ts', 'test.extend({ todo: async ({}, use) => { await use(1); } });\n'),
+]
+STILL_NOT_SEEN = [
+    ('a47.test.js', "const k = 'skip'; Object.getOwnPropertyDescriptor(it, k).value('x', () => {});\n"),
+    ('c04.cs', 'class SkipFact : FactAttribute { public SkipFact() { Skip = "x"; } }\n[SkipFact] public void A() {}\n'),
+    ('c05.cs', 'using F = Xunit.FactAttribute;\n[F(Skip = "x")] public void A() {}\n'),
+    ('c07.cs', '#if NEVER\n[Fact] public void A() {}\n#endif\n'),
+    ('c17.cs', '[Fact] public void A() { Assert.Skip("x"); }\n'),
+]
+
+
+def switched_off_by_file(cases):
+    return js(imp("test-switch-check.mjs", "switchedOff")
+              + f"console.log(JSON.stringify({json.dumps(cases)}.map(([f, c]) => switchedOff(c, f))));")
+
+
+def test_switch_check_refuses_every_switched_off_case_of_the_recheck():
+    found = switched_off_by_file(SWITCHED_OFF_SOURCES)
+    assert [f for (f, _), hits in zip(SWITCHED_OFF_SOURCES, found) if not hits] == []
+
+
+def test_switch_check_passes_every_honest_case_of_the_recheck(tmp_path):
+    found = switched_off_by_file(HONEST_SOURCES)
+    assert [(f, hits) for (f, _), hits in zip(HONEST_SOURCES, found) if hits] == []
+    for f, code in HONEST_SOURCES:
+        path = tmp_path / (f if "/" in f else f"tests/{f}")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(code)
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/lib.js").write_text("it.skip('not a test file')\n")
+    status, out = switch_check(str(tmp_path))
+    assert status == 0, out
+
+
+def test_switch_check_still_does_not_see_what_its_header_lists():
+    """The forms the header and the skill name as not seen: a test here documents them, and fails once one is seen."""
+    found = switched_off_by_file(STILL_NOT_SEEN + [
+        ("x.test.js", "const k = 'fa' + 'ils'; it[k]; const f = Reflect.get; f(it, k)('x', () => {});\n"),
+        ("y.test.js", "const o = { skip: true }; it('a', o, () => {});\n"),
+        ("z.test.js", "describe('a', function () { it('b', function () { this.skip(); }); });\n"),
+    ])
+    assert found == [[]] * len(found), found
+
+
+INVERTED_EVERYWHERE = [
+    "// it.fails('a', () => {}) would invert this test\nit('a', () => {});",
+    "const fixture = \"it.fails('x', () => {})\";\nit('a', () => {});",
+    "it /* c */ . /* d */\n  fails('a', () => {});",
+    "it?.failing('a', () => {});",
+    "it[`fails`]('a', () => {});",
+    "it [ 'skipIf' ](true)('a', () => {});",
+    "it.\\u{66}ails('a', () => {});",
+    "it['\\x66ailing']('a', () => {});",
+    "it('a', { fails: true }, () => {});",
+    "it('a', { 'failing': 1 }, () => {});",
+    "it('a', { ['fails']: true }, () => {});",
+    "const opts = { fails };\nit('a', opts, () => {});",
+    "const { fails = 1 } = it;",
+    "const s = `${x}\nit.fails('a', () => {});",                                  # a template still open: layer A still sees it
+    "test.fixme('a', async () => {});",
+    "xit('a', () => {});", "xdescribe('a', () => {});", "xtest`a`;", "fit('a', () => {});", "fdescribe('a', () => {});",
+    "xcontext('a', () => {});", "xit.each([1])('a', () => {});",
+]
+INVERTED_HONEST = [
+    "it('fails when the limit is exceeded', () => { expect(() => f(11)).toThrow(); });",
+    "const fixture = 'it.fa' + 'ils(';\nit('names the fixture', () => { expect(check(fixture + \"'x', () => {})\")).toBe(1); });",
+    "it('a', { fails: false }, () => {});",
+    "const failsafe = 1; const r = { failures: 2 }; model.fit(data); const fits = 1;",
+    "const reason = 'it fails: the cause';",
+]
+
+
+def test_switch_check_refuses_an_inverted_test_from_the_raw_text_whatever_the_tokens_say():
+    found = js(imp("test-switch-check.mjs", "switchedOff") + f"console.log(JSON.stringify({json.dumps(INVERTED_EVERYWHERE)}.map((c) => switchedOff(c, 'x.test.ts').length)));")
+    assert all(found), [c for c, n in zip(INVERTED_EVERYWHERE, found) if not n]
+    found = js(imp("test-switch-check.mjs", "switchedOff") + f"console.log(JSON.stringify({json.dumps(INVERTED_HONEST)}.map((c) => switchedOff(c, 'x.test.ts'))));")
+    assert found == [[]] * len(INVERTED_HONEST), [(c, n) for c, n in zip(INVERTED_HONEST, found) if n]
+
+
+SWITCH_USES = [
+    "test.skip`a`;",
+    "describe.skip.each([1])('a', () => {});",
+    "(it).skip('a', () => {});", "((it)).only('a', () => {});",
+    "globalThis.it.skip('a', () => {});", "require('vitest').it.only('a', () => {});",
+    "import * as v from 'vitest';\nv.it.skip('a', () => {});",
+    "import { it as x } from 'vitest';\nx.skip('a', () => {});",
+    "import { test as base } from '@playwright/test';\nbase.skip('a', async () => {});",
+    "const { it: x } = require('vitest');\nx.only('a', () => {});",
+    "const x = (it);\nx.todo('a');",
+    "const it2 = it;\nit2.skip('a', () => {});",
+    "import { test as base } from '@playwright/test';\nexport const test = base.extend({ a: 1 });\ntest.skip('b', async () => {});",
+    "import { test as base } from '@playwright/test';\nconst t2 = base.extend<{ a: number }>({ a: 1 });\nt2.only('b', async () => {});",
+    "const off = it.skip;\noff('a', () => {});",
+    "test('a', async ({}, testInfo) => { testInfo.skip(); });",
+    "test('a', async ({}, testInfo) => { testInfo.fail(); });",
+    "it('a', (ctx) => { ctx.todo(); });", "it('a', (context) => { context.skip(); });", "test('a', (t) => { t.skip(); });",
+    "it('a', { ['skip']: true }, () => {});", "it('a', { [`only`]: true }, () => {});",
+]
+SWITCH_READS = [
+    "for (const test of cases) { if (test.skip) continue; run(test.only); }",
+    "const suite = make(); suite.only = 3; suite.skip = false;",
+    "import { test as base } from '@playwright/test';\nexport const test = base.extend({ todo: async ({}, use) => { await use(1); } });",
+    "test.extend({ todo: async ({}, use) => { await use(1); } });",
+    "exports.it = it; module.exports.test = test;",
+    "function runner(fn = it) { return fn; }",
+    "import test from 'ava';\ntest('a', (t) => { t.fail('boom'); });",
+    "test('a', async ({ page }, testInfo) => { testInfo.annotations.push({ type: 'issue' }); });",
+    "for (const test of cases) { run(test.steps[0]); test.rows[1](); }",                  # a number names no switch
+    "test('a', async ({ context }) => { const c = context; const k = 'x'; await c[k].close(); });",   # a browser context
+]
+
+
+def test_switch_check_counts_a_switch_only_when_it_is_used_and_follows_a_receiver_under_another_name():
+    found = js(imp("test-switch-check.mjs", "switchedOff") + f"console.log(JSON.stringify({json.dumps(SWITCH_USES)}.map((c) => switchedOff(c, 'x.test.ts').length)));")
+    assert all(found), [c for c, n in zip(SWITCH_USES, found) if not n]
+    found = js(imp("test-switch-check.mjs", "switchedOff") + f"console.log(JSON.stringify({json.dumps(SWITCH_READS)}.map((c) => switchedOff(c, 'e2e/x.spec.ts'))));")
+    assert found == [[]] * len(SWITCH_READS), [(c, n) for c, n in zip(SWITCH_READS, found) if n]
+
+
+TOKENIZER_TRAPS = [
+    ("x.test.js", "function f(s) { if (s) /`/.test(s); }\nit.skip('a', () => {});\nconst z = `end`;"),
+    ("x.test.js", "if (a) {\n}\n/`/.exec(s);\nit.only('a', () => {});\n``;"),
+    ("x.test.js", "label: { }\n/`/.test('q');\nit.skip('a', () => {});\nconst t2 = `x`;"),
+    ("x.test.js", "const q = a++ / 2; it.only('a', () => {}); const w = 1 / 2;"),
+    ("x.test.tsx", "const el = <code title=\"`\">use ` here {`${1}`}</code>;\nit.skip('a', () => {});\nconst s = `x`;"),
+    ("x.test.js", "const s = `a ${ `b ${ {a:1}.a } ` } c`;\nit.skip('a', () => {});"),
+    ("x.test.ts", "const f = <T,>(a: T) => a;\nit.skip('a', () => {});"),
+]
+
+
+def test_switch_check_keeps_its_place_past_a_regex_a_division_or_jsx_and_refuses_a_file_it_cannot_read():
+    found = switched_off_by_file(TOKENIZER_TRAPS)
+    assert [f"{f}: {c}" for (f, c), hits in zip(TOKENIZER_TRAPS, found)
+            if not any("could not read" not in h["form"] for h in hits)] == []
+    for code in ("const s = `open\nit('a', () => {});", "const s = 'open\nit('a', () => {});", "/* open\nit('a', () => {});",
+                 "const r = x => /open\nit('a', () => {});"):
+        hits = switched_off_by_file([("x.test.js", code)])[0]
+        assert hits and "could not read" in hits[0]["form"], (code, hits)
+    honest = [("x.test.tsx", "const el = <p>it's `fine`</p>;\nit('a', () => { expect(a / b / c).toBe(1); const r = /x/g; });"),
+              ("x.test.js", "const w = (a + b) / 2 / c; const o = {}\n/x/.test(s) && it('a', () => {});")]
+    assert switched_off_by_file(honest) == [[], []]
+
+
 # A status sits on a commit, not on a pull request: a documents pull request into a side branch must not pass the head
 # that a code pull request into the default branch shares.
 
